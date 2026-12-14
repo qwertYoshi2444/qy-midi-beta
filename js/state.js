@@ -1,0 +1,740 @@
+import { startFadeOutAnimation } from './renderer.js';
+
+function hslToHex(h, s, l) {
+    l /= 100;
+    const a = s * Math.min(l, 1 - l) / 100;
+    const f = n => {
+        const k = (n + h / 30) % 12;
+        const color = l - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+        return Math.round(255 * color).toString(16).padStart(2, '0');
+    };
+    return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+export const MIDI_MELODIC_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+
+export const TRACK_COLORS_PALETTE =[];
+for (let i = 0; i < 32; i++) {
+    const h = Math.floor((i * (360 / 32)) % 360);
+    const s = i % 2 === 0 ? 60 : 45;
+    const l = i % 2 === 0 ? 55 : 45;
+    TRACK_COLORS_PALETTE.push({
+        fill: hslToHex(h, s, l),
+        border: hslToHex(h, s, Math.max(0, l - 15))
+    });
+}
+
+const initialTracks =[];
+for (let i = 0; i < 8; i++) {
+    initialTracks.push({
+        id: i + 1,
+        name: `Track ${i + 1}`,
+        color: TRACK_COLORS_PALETTE[i].fill,
+        borderColor: TRACK_COLORS_PALETTE[i].border,
+        notes:[],
+        panEvents: [],
+        pitchBendEvents: [],
+        pitchBendRange: 2,
+        trackType: 'melodic',
+        volume: 1.0,
+        transpose: 0,
+        waveform: 'sawtooth',
+        attack: 0.0001,
+        decay: 0.1,
+        sustain: 0.75,
+        release: 0.005,
+        isMuted: false,
+        isSoloed: false,
+        linkedTo: null
+    });
+}
+
+export const STATE = {
+    bpm: 120,
+    ppq: 96,
+    masterVolume: 1.0, 
+    playbackRate: 1.0,      
+    showSpectrogram: false, 
+    
+    zoomX: 0.5,
+    zoomY: 20,
+    scrollTick: 0,
+    scrollPitch: 84,
+    targetZoomX: 0.5,
+    targetZoomY: 20,
+    targetScrollTick: 0,
+    targetScrollPitch: 84,
+    playheadTick: 0,
+    isPlaying: false,
+    autoScroll: false, 
+    
+    loopActive: false,
+    loopStart: 0,
+    loopEnd: 1536,
+
+    nextNoteId: 1,
+    nextAutomationEventId: 1,
+    controllerMode: 'velocity',
+    activeEditorSurface: 'canvas',
+    controllerSelection: { active: false, startTick: 0, endTick: 0 },
+    snap: 24,
+    lastDuration: 24,
+    currentTool: 'draw',
+    
+    tracks: initialTracks,
+    activeTrackId: 1,
+    
+    // --- 複数選択機能関連 ---
+    multiSelectMode: false,
+    selectedTrackIds: new Set([1]), // 初期状態ではTrack 1を選択状態にする
+    
+    dyingNotes:[],
+    globalTranspose: 0,
+
+    referenceTrack: {
+        isLoaded: false,
+        buffer: null,
+        fileName: "No File",
+        isMuted: false,
+        isSoloed: false,
+        volume: 1.0
+    },
+
+    analyzerParams: {
+        gain: 5.0,
+        threshold: 0.25,
+        isolate: 0.8,
+        opacity: 0.8,       
+        quality: "1.0",
+        isAnalyzing: false,
+        progress: 0
+    },
+
+    selectionBox: {
+        active: false,
+        startX: 0,
+        startY: 0,
+        currentX: 0,
+        currentY: 0
+    },
+
+    get notes() {
+        const track = this.tracks.find(t => t.id === this.activeTrackId);
+        if (!track) return [];
+        if (track.linkedTo !== null && track.linkedTo !== undefined) {
+            const sourceTrack = this.tracks.find(t => t.id === track.linkedTo);
+            return sourceTrack ? sourceTrack.notes : [];
+        }
+        return track.notes;
+    },
+    set notes(newNotes) {
+        const track = this.tracks.find(t => t.id === this.activeTrackId);
+        if (track && track.linkedTo === null) {
+            track.notes = newNotes;
+        }
+    }
+};
+
+/** Return the MIDI 1.0 channel currently assigned to a track.
+ * CH10 (zero-based channel 9) is reserved for percussion tracks.
+ * Melodic tracks are assigned in visible order and cycle after 15 tracks.
+ */
+export function getTrackMidiChannel(trackOrId) {
+    const track = typeof trackOrId === 'object' && trackOrId !== null
+        ? trackOrId
+        : STATE.tracks.find(t => t.id === trackOrId);
+    if (!track) return MIDI_MELODIC_CHANNELS[0];
+    if (track.trackType === 'drum') return 9;
+    let melodicIndex = 0;
+    for (const current of STATE.tracks) {
+        if (current.trackType === 'drum') continue;
+        if (current.id === track.id) {
+            return MIDI_MELODIC_CHANNELS[melodicIndex % MIDI_MELODIC_CHANNELS.length];
+        }
+        melodicIndex++;
+    }
+    return MIDI_MELODIC_CHANNELS[0];
+}
+
+export function getMelodicTrackCount() {
+    return STATE.tracks.filter(track => track.trackType !== 'drum').length;
+}
+
+/** Merge channel-wide controller data. Same-tick conflicts are resolved by
+ * visible track order: the later track wins, then its later event wins.
+ */
+export function getChannelAutomationEvents(channel, type) {
+    const field = type === 'pan' ? 'panEvents' : 'pitchBendEvents';
+    const byTick = new Map();
+    STATE.tracks.forEach((track, trackIndex) => {
+        if (getTrackMidiChannel(track) !== channel) return;
+        (track[field] || []).forEach((event, eventIndex) => {
+            const tick = Math.max(0, Math.round(Number(event.tick) || 0));
+            byTick.set(tick, {
+                ...event,
+                tick,
+                ...(type === 'pitchBend' ? { interpolation: event.interpolation === 'step' ? 'step' : 'linear' } : {}),
+                trackId: track.id,
+                trackIndex,
+                eventIndex
+            });
+        });
+    });
+    return Array.from(byTick.values()).sort((a, b) => a.tick - b.tick);
+}
+
+export function getAutomationValueAtTick(channel, type, tick) {
+    const fallback = type === 'pan' ? 64 : 8192;
+    let value = fallback;
+    for (const event of getChannelAutomationEvents(channel, type)) {
+        if (event.tick > tick) break;
+        value = event.value;
+    }
+    return value;
+}
+
+/** Evaluate Pitch Bend at an arbitrary tick. The interpolation mode stored on
+ * each destination event controls the segment leading into that event.
+ * Missing modes (legacy projects and imported MIDI) default to linear.
+ */
+export function getPitchBendValueAtTick(channel, tick) {
+    const targetTick = Math.max(0, Number(tick) || 0);
+    const events = getChannelAutomationEvents(channel, 'pitchBend');
+    let previousTick = 0;
+    let previousValue = 8192;
+
+    for (const event of events) {
+        const eventTick = Math.max(0, Number(event.tick) || 0);
+        const eventValue = Math.max(0, Math.min(16383, Number(event.value) || 0));
+        if (targetTick === eventTick) return eventValue;
+        if (targetTick < eventTick) {
+            if (event.interpolation === 'step') return previousValue;
+            const span = eventTick - previousTick;
+            if (span <= 0) return eventValue;
+            const progress = Math.max(0, Math.min(1, (targetTick - previousTick) / span));
+            return previousValue + (eventValue - previousValue) * progress;
+        }
+        previousTick = eventTick;
+        previousValue = eventValue;
+    }
+
+    return previousValue;
+}
+
+export function getChannelPitchBendRange(channel) {
+    let range = 2;
+    STATE.tracks.forEach(track => {
+        if (getTrackMidiChannel(track) === channel && Number.isFinite(Number(track.pitchBendRange))) {
+            range = Math.max(0, Math.min(24, Number(track.pitchBendRange)));
+        }
+    });
+    return range;
+}
+
+// --- Undo/Redo History System ---
+export const History = {
+    states: [],
+    currentIndex: -1,
+    maxSize: 512 // 履歴の最大数を倍増
+};
+
+export function initHistory() {
+    History.states = [{ message: "Initial State", tracks: JSON.parse(JSON.stringify(STATE.tracks)) }];
+    History.currentIndex = 0;
+}
+
+export function saveHistory(message) {
+    // 現在のインデックスより先（Redo領域）を切り捨てる
+    History.states = History.states.slice(0, History.currentIndex + 1);
+    const snapshot = JSON.parse(JSON.stringify(STATE.tracks));
+    
+    // 直前の状態と完全に一致するか（不要なトグル操作を相殺）
+    if (History.currentIndex >= 1) {
+        const prevStateStr = JSON.stringify(History.states[History.currentIndex - 1].tracks);
+        const currentStateStr = JSON.stringify(snapshot);
+        if (prevStateStr === currentStateStr) {
+            // Mute/Soloなどの操作で最短で元の状態に戻った場合、履歴を一つ戻して終了する
+            History.currentIndex--;
+            History.states.pop();
+            return;
+        }
+    }
+
+    History.states.push({ message, tracks: snapshot });
+    
+    if (History.states.length > History.maxSize) {
+        History.states.shift();
+    } else {
+        History.currentIndex++;
+    }
+}
+
+export function performUndo() {
+    if (History.currentIndex > 0) {
+        History.currentIndex--;
+        const state = History.states[History.currentIndex];
+        STATE.tracks = JSON.parse(JSON.stringify(state.tracks));
+        const undoneMessage = History.states[History.currentIndex + 1].message;
+        return `Undo: ${undoneMessage}`;
+    }
+    return null;
+}
+
+export function performRedo() {
+    if (History.currentIndex < History.states.length - 1) {
+        History.currentIndex++;
+        const state = History.states[History.currentIndex];
+        STATE.tracks = JSON.parse(JSON.stringify(state.tracks));
+        return `Redo: ${state.message}`;
+    }
+    return null;
+}
+// --------------------------------
+
+export function getMaxTick() {
+    let max = 0;
+    STATE.tracks.forEach(track => {
+        let currentNotes = track.notes;
+        if (track.linkedTo !== null) {
+            const srcTrack = STATE.tracks.find(t => t.id === track.linkedTo);
+            if (srcTrack) currentNotes = srcTrack.notes;
+        }
+        currentNotes.forEach(n => {
+            const endTick = n.tick + n.duration;
+            if (endTick > max) max = endTick;
+        });
+        (track.panEvents || []).forEach(event => { if (event.tick > max) max = event.tick; });
+        (track.pitchBendEvents || []).forEach(event => { if (event.tick > max) max = event.tick; });
+    });
+    return Math.max(max, STATE.playheadTick);
+}
+
+export function clearSelection() {
+    STATE.notes.forEach(n => n.selected = false);
+}
+
+export function getSelectedNotes() {
+    return STATE.notes.filter(n => n.selected);
+}
+
+export function deleteNote(note) {
+    if (!note) return;
+    const track = STATE.tracks.find(t => t.id === STATE.activeTrackId);
+    if (track && track.linkedTo === null) {
+        STATE.dyingNotes.push({ ...note, opacity: 1.0, color: track.color });
+        STATE.notes = STATE.notes.filter(n => n.id !== note.id);
+        startFadeOutAnimation();
+    }
+}
+
+export function deleteSelectedNotes() {
+    const track = STATE.tracks.find(t => t.id === STATE.activeTrackId);
+    if (!track || track.linkedTo !== null) return; 
+    
+    const selected = getSelectedNotes();
+    if (selected.length === 0) return;
+    
+    selected.forEach(note => {
+        STATE.dyingNotes.push({ ...note, opacity: 1.0, color: track.color });
+    });
+    STATE.notes = STATE.notes.filter(n => !n.selected);
+    startFadeOutAnimation();
+}
+
+export function addTrack() {
+    const nextId = STATE.tracks.length > 0 ? Math.max(...STATE.tracks.map(t => t.id)) + 1 : 1;
+    
+    const usedColors = STATE.tracks.map(t => t.color);
+    let newColorObj = TRACK_COLORS_PALETTE.find(c => !usedColors.includes(c.fill));
+    if (!newColorObj) newColorObj = TRACK_COLORS_PALETTE[Math.floor(Math.random() * TRACK_COLORS_PALETTE.length)];
+
+    STATE.tracks.push({
+        id: nextId,
+        name: `Track ${nextId}`,
+        color: newColorObj.fill,
+        borderColor: newColorObj.border,
+        notes:[],
+        panEvents: [],
+        pitchBendEvents: [],
+        pitchBendRange: 2,
+        trackType: 'melodic',
+        volume: 1.0,
+        transpose: 0,
+        waveform: 'sawtooth',
+        attack: 0.0001,
+        decay: 0.1,
+        sustain: 0.75,
+        release: 0.005,
+        isMuted: false,
+        isSoloed: false,
+        linkedTo: null
+    });
+}
+
+// 複数トラック対応版 Duplicate
+export function duplicateTracks(trackIds) {
+    // IDの降順で処理すると挿入インデックスがずれにくい
+    [...trackIds].forEach(trackId => {
+        const sourceTrack = STATE.tracks.find(t => t.id === trackId);
+        if (!sourceTrack) return;
+        
+        const nextId = STATE.tracks.length > 0 ? Math.max(...STATE.tracks.map(t => t.id)) + 1 : 1;
+        
+        let copiedNotes = [];
+        if (sourceTrack.linkedTo === null) {
+            copiedNotes = sourceTrack.notes.map(n => ({ ...n, id: STATE.nextNoteId++, selected: false }));
+        }
+
+        const newTrack = {
+            id: nextId,
+            name: `${sourceTrack.name} (Copy)`,
+            color: sourceTrack.color,
+            borderColor: sourceTrack.borderColor,
+            notes: copiedNotes,
+            panEvents: (sourceTrack.panEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+            pitchBendEvents: (sourceTrack.pitchBendEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+            pitchBendRange: sourceTrack.pitchBendRange || 2,
+            trackType: sourceTrack.trackType || 'melodic',
+            volume: sourceTrack.volume,
+            transpose: sourceTrack.transpose,
+            waveform: sourceTrack.waveform,
+            attack: sourceTrack.attack,
+            decay: sourceTrack.decay,
+            sustain: sourceTrack.sustain,
+            release: sourceTrack.release,
+            isMuted: sourceTrack.isMuted,
+            isSoloed: false,
+            linkedTo: sourceTrack.linkedTo
+        };
+
+        const index = STATE.tracks.findIndex(t => t.id === trackId);
+        STATE.tracks.splice(index + 1, 0, newTrack);
+    });
+}
+
+export function duplicateTrack(trackId) {
+    duplicateTracks([trackId]);
+}
+
+// 複数トラック対応版 Create Linked
+export function createLinkedTracks(trackIds) {
+    [...trackIds].forEach(trackId => {
+        const sourceTrack = STATE.tracks.find(t => t.id === trackId);
+        if (!sourceTrack) return;
+        
+        const actualSourceId = sourceTrack.linkedTo !== null ? sourceTrack.linkedTo : sourceTrack.id;
+        const actualSourceTrack = STATE.tracks.find(t => t.id === actualSourceId);
+        
+        const nextId = STATE.tracks.length > 0 ? Math.max(...STATE.tracks.map(t => t.id)) + 1 : 1;
+
+        const baseName = actualSourceTrack.name.replace(/\s\d+$/, '');
+        let maxNum = 1;
+        STATE.tracks.forEach(t => {
+            if (t.name === baseName) {
+                maxNum = Math.max(maxNum, 1);
+            } else if (t.name.startsWith(baseName + " ")) {
+                const num = parseInt(t.name.replace(baseName + " ", ""), 10);
+                if (!isNaN(num)) maxNum = Math.max(maxNum, num);
+            }
+        });
+        const newName = `${baseName} ${maxNum + 1}`;
+
+        const newTrack = {
+            id: nextId,
+            name: newName,
+            color: sourceTrack.color,
+            borderColor: sourceTrack.borderColor,
+            notes: [],
+            panEvents: [],
+            pitchBendEvents: [],
+            pitchBendRange: sourceTrack.pitchBendRange || 2,
+            trackType: sourceTrack.trackType || 'melodic', 
+            volume: sourceTrack.volume,
+            transpose: sourceTrack.transpose,
+            waveform: sourceTrack.waveform,
+            attack: sourceTrack.attack,
+            decay: sourceTrack.decay,
+            sustain: sourceTrack.sustain,
+            release: sourceTrack.release,
+            isMuted: sourceTrack.isMuted,
+            isSoloed: false,
+            linkedTo: actualSourceId
+        };
+
+        const index = STATE.tracks.findIndex(t => t.id === trackId);
+        STATE.tracks.splice(index + 1, 0, newTrack);
+    });
+}
+
+export function createLinkedTrack(trackId) {
+    createLinkedTracks([trackId]);
+}
+
+// 複数トラック対応版 Delete
+export function deleteTracks(trackIds) {
+    const idsToDelete = Array.from(trackIds);
+    if (STATE.tracks.length <= idsToDelete.length) {
+        alert("Cannot delete all tracks.");
+        return;
+    }
+    
+    idsToDelete.forEach(trackId => {
+        STATE.tracks.forEach(t => {
+            if (t.linkedTo === trackId) {
+                const src = STATE.tracks.find(orig => orig.id === trackId);
+                if (src) {
+                    t.notes = src.notes.map(n => ({ ...n, id: STATE.nextNoteId++, selected: false }));
+                }
+                t.linkedTo = null;
+            }
+        });
+    });
+    
+    STATE.tracks = STATE.tracks.filter(t => !idsToDelete.includes(t.id));
+    
+    if (idsToDelete.includes(STATE.activeTrackId)) {
+        STATE.activeTrackId = STATE.tracks[0].id;
+    }
+    idsToDelete.forEach(id => STATE.selectedTrackIds.delete(id));
+    if (STATE.selectedTrackIds.size === 0) {
+        STATE.selectedTrackIds.add(STATE.activeTrackId);
+    }
+}
+
+export function deleteTrack(trackId) {
+    deleteTracks([trackId]);
+}
+
+// 和音分解ロジック
+export function separateHarmonies(trackIds) {
+    const idsToProcess = Array.from(trackIds);
+    let changed = false;
+
+    idsToProcess.forEach(trackId => {
+        const sourceTrack = STATE.tracks.find(t => t.id === trackId);
+        // リンクされているトラックや空のトラックは分解しない
+        if (!sourceTrack || sourceTrack.linkedTo !== null || sourceTrack.notes.length === 0) return;
+
+        // Noteを時間（Tick）順、同時なら音の高さ（Pitch）降順でソート
+        const sortedNotes = JSON.parse(JSON.stringify(sourceTrack.notes))
+            .sort((a, b) => a.tick - b.tick || b.pitch - a.pitch);
+
+        const voices = [];
+        
+        sortedNotes.forEach(note => {
+            let placed = false;
+            for (let i = 0; i < voices.length; i++) {
+                const voice = voices[i];
+                const lastNote = voice[voice.length - 1];
+                
+                // モノフォニックとして鳴らせるか（前のノートが終了しているか）
+                if (note.tick >= lastNote.tick + lastNote.duration) {
+                    voice.push(note);
+                    placed = true;
+                    break;
+                }
+            }
+            // どのボイスにも入らなければ新しいボイス（トラック）を作成
+            if (!placed) {
+                voices.push([note]);
+            }
+        });
+
+        if (voices.length <= 1) return; 
+
+        changed = true;
+
+        // Voice 0 は元のトラックに上書き
+        sourceTrack.notes = voices[0];
+        
+        const index = STATE.tracks.indexOf(sourceTrack);
+        
+        // Voice 1 以降は新しいトラックとして追加
+        for (let i = 1; i < voices.length; i++) {
+            const nextId = Math.max(...STATE.tracks.map(t => t.id)) + 1;
+            const newColorObj = TRACK_COLORS_PALETTE[Math.floor(Math.random() * TRACK_COLORS_PALETTE.length)];
+            const newNotes = voices[i].map(n => ({ ...n, id: STATE.nextNoteId++, selected: false }));
+
+            const newTrack = {
+                id: nextId,
+                name: `${sourceTrack.name} (Voice ${i + 1})`,
+                color: newColorObj.fill,
+                borderColor: newColorObj.border,
+                notes: newNotes,
+                panEvents: (sourceTrack.panEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+                pitchBendEvents: (sourceTrack.pitchBendEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+                pitchBendRange: sourceTrack.pitchBendRange || 2,
+                trackType: sourceTrack.trackType || 'melodic',
+                volume: sourceTrack.volume,
+                transpose: sourceTrack.transpose,
+                waveform: sourceTrack.waveform,
+                attack: sourceTrack.attack,
+                decay: sourceTrack.decay,
+                sustain: sourceTrack.sustain,
+                release: sourceTrack.release,
+                isMuted: sourceTrack.isMuted,
+                isSoloed: false,
+                linkedTo: null
+            };
+            
+            STATE.tracks.splice(index + i, 0, newTrack);
+            // 分解されたトラックも選択状態にしておく
+            STATE.selectedTrackIds.add(nextId);
+        }
+        
+        if (!sourceTrack.name.includes("Voice")) {
+             sourceTrack.name = `${sourceTrack.name} (Voice 1)`;
+        }
+    });
+    return changed;
+}
+
+// トラック結合ロジック
+export function mergeTracks(trackIds) {
+    if (trackIds.size < 2) return false;
+    
+    // パネル上の表示順（STATE.tracksの配列順）で並べ替え
+    const tracksToMerge = STATE.tracks.filter(t => trackIds.has(t.id));
+    if (tracksToMerge.length < 2) return false;
+    
+    // 一番上のトラックをベースにする
+    const baseTrack = tracksToMerge[0];
+    
+    // ベーストラックがリンクトラックなら実体化する
+    if (baseTrack.linkedTo !== null) {
+        const src = STATE.tracks.find(t => t.id === baseTrack.linkedTo);
+        if (src) {
+            baseTrack.notes = JSON.parse(JSON.stringify(src.notes)).map(n => ({
+                ...n, 
+                id: STATE.nextNoteId++, 
+                pitch: Math.max(0, Math.min(127, n.pitch + (baseTrack.transpose || 0)))
+            }));
+        }
+        baseTrack.linkedTo = null;
+        baseTrack.transpose = 0; 
+    }
+    
+    for (let i = 1; i < tracksToMerge.length; i++) {
+        const t = tracksToMerge[i];
+        let notesToAdd = t.notes;
+        
+        if (t.linkedTo !== null) {
+            const src = STATE.tracks.find(x => x.id === t.linkedTo);
+            if (src) {
+                notesToAdd = src.notes;
+            }
+        }
+        
+        // ベーストラックとのトランスポーズの差分をピッチに適用して結合
+        const pitchOffset = (t.transpose || 0) - (baseTrack.transpose || 0);
+        // Channel-wide automation is merged with later source tracks taking precedence at equal ticks.
+        (t.panEvents || []).forEach(event => {
+            baseTrack.panEvents.push({ ...event, id: STATE.nextAutomationEventId++ });
+        });
+        (t.pitchBendEvents || []).forEach(event => {
+            baseTrack.pitchBendEvents.push({ ...event, id: STATE.nextAutomationEventId++ });
+        });
+        baseTrack.panEvents.sort((a, b) => a.tick - b.tick);
+        baseTrack.pitchBendEvents.sort((a, b) => a.tick - b.tick);
+        if (t.pitchBendRange !== undefined) baseTrack.pitchBendRange = t.pitchBendRange;
+
+        notesToAdd.forEach(n => {
+            baseTrack.notes.push({
+                ...n,
+                id: STATE.nextNoteId++,
+                pitch: Math.max(0, Math.min(127, n.pitch + pitchOffset)),
+                selected: false
+            });
+        });
+        
+        // 結合元のトラックを削除
+        deleteTrack(t.id);
+    }
+    
+    STATE.selectedTrackIds.clear();
+    STATE.selectedTrackIds.add(baseTrack.id);
+    STATE.activeTrackId = baseTrack.id;
+    return true;
+}
+
+export function loadParsedMIDI(parsedData, appendMode, overrideBpm, mismatchAction = 'keep') {
+    if (overrideBpm && parsedData.bpm) {
+        STATE.bpm = parsedData.bpm;
+        const bpmInput = document.getElementById('bpm-input');
+        if (bpmInput) bpmInput.value = STATE.bpm;
+    }
+
+    if (!appendMode) {
+        STATE.tracks = []; 
+        STATE.selectedTrackIds.clear();
+    }
+
+    const idMap = new Map();
+
+    parsedData.tracks.forEach((parsedTrack, index) => {
+        const nextId = STATE.tracks.length > 0 ? Math.max(...STATE.tracks.map(t => t.id)) + 1 : 1;
+        idMap.set(index + 1, nextId);
+        
+        const usedColors = STATE.tracks.map(t => t.color);
+        let newColorObj = TRACK_COLORS_PALETTE.find(c => !usedColors.includes(c.fill));
+        if (!newColorObj) newColorObj = TRACK_COLORS_PALETTE[Math.floor(Math.random() * TRACK_COLORS_PALETTE.length)];
+
+        let finalNotes = parsedTrack.notes;
+        let finalLinkedTo = null;
+
+        if (parsedTrack._linkStatus === 'linked') {
+            finalLinkedTo = parsedTrack._linkedToOriginalId;
+            finalNotes = []; 
+        } else if (parsedTrack._linkStatus === 'mismatch') {
+            if (mismatchAction === 'keep') {
+                finalLinkedTo = parsedTrack._linkedToOriginalId;
+                finalNotes = []; 
+            } else {
+                finalLinkedTo = null; 
+                parsedTrack.name += " (Independent)";
+            }
+        }
+
+        const newNotes = finalNotes.map(n => ({ velocity: 100, ...n, id: STATE.nextNoteId++ }));
+
+        STATE.tracks.push({
+            id: nextId,
+            name: parsedTrack.name || `MIDI Track ${appendMode ? nextId : (index + 1)}`, 
+            color: newColorObj.fill,
+            borderColor: newColorObj.border,
+            notes: newNotes,
+            panEvents: (parsedTrack._panEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
+            pitchBendEvents: (parsedTrack._pitchBendEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
+            pitchBendRange: parsedTrack._pitchBendRange ?? 2,
+            trackType: parsedTrack._trackType || 'melodic',
+            sourceMidiChannel: parsedTrack._sourceMidiChannel ?? null,
+            volume: 1.0,
+            transpose: parsedTrack._transpose || 0, 
+            waveform: 'sawtooth',
+            attack: 0.0001,
+            decay: 0.1,
+            sustain: 0.75,
+            release: 0.005,
+            isMuted: false,
+            isSoloed: false,
+            linkedTo: null, 
+            _tempOriginalLink: finalLinkedTo
+        });
+    });
+
+    STATE.tracks.forEach(track => {
+        if (track._tempOriginalLink !== undefined && track._tempOriginalLink !== null) {
+            const mappedId = idMap.get(track._tempOriginalLink);
+            if (mappedId) {
+                track.linkedTo = mappedId;
+            }
+            delete track._tempOriginalLink;
+        }
+    });
+
+    if (STATE.tracks.length > 0 && (!STATE.activeTrackId || !STATE.tracks.find(t => t.id === STATE.activeTrackId))) {
+        STATE.activeTrackId = STATE.tracks[0].id;
+        STATE.selectedTrackIds.clear();
+        STATE.selectedTrackIds.add(STATE.activeTrackId);
+    }
+}
