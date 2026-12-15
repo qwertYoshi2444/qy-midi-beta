@@ -58,7 +58,10 @@ document.addEventListener('DOMContentLoaded', () => {
     initQuantize();
     initControllerEvents(controllerCvs, controllerRangeCvs);
 
-    window.addEventListener('resize', () => { resizeCanvas(); updateMobilePanel(); });
+    const handleViewportResize = () => { resizeCanvas(); updateMobilePanel(); };
+    window.addEventListener('resize', handleViewportResize, { passive: true });
+    window.addEventListener('orientationchange', handleViewportResize, { passive: true });
+    window.visualViewport?.addEventListener('resize', handleViewportResize, { passive: true });
     document.getElementById('track-panel-container').addEventListener('transitionend', resizeCanvas);
     
     document.addEventListener('click', (e) => {
@@ -1067,6 +1070,7 @@ export function setupTrackPanel() {
             dragGhost.classList.add('dragging');
             dragGhost.style.position = 'absolute';
             dragGhost.style.width = `${itemDiv.offsetWidth}px`;
+            dragGhost.style.pointerEvents = 'none';
             
             const listRect = trackList.getBoundingClientRect();
             const itemRect = itemDiv.getBoundingClientRect();
@@ -1086,7 +1090,9 @@ export function setupTrackPanel() {
             trackReorderPointerId = event.pointerId;
             trackReorderStartY = event.clientY;
             dragCurrentMouseY = event.clientY;
-            dragHandle.setPointerCapture?.(event.pointerId);
+            // Capture on the stable list container, not on the handle nested
+            // inside the item that is physically moved during reordering.
+            trackList.setPointerCapture?.(event.pointerId);
 
             if (event.pointerType === 'touch') {
                 longPressTimeout = setTimeout(() => {

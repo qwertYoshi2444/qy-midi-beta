@@ -183,7 +183,7 @@ export const DrawTool = {
                 const snappedTick = snapTick(rawTick, e.altKey);
                 const newNote = { 
                     id: STATE.nextNoteId++, pitch: pitch, tick: snappedTick, 
-                    duration: getPreferences().defaultNoteDuration || STATE.lastDuration, velocity: getPreferences().defaultVelocity || 100, selected: true, muted: false 
+                    duration: STATE.lastDuration || getPreferences().defaultNoteDuration || 1, velocity: getPreferences().defaultVelocity || 100, selected: true, muted: false 
                 };
                 STATE.notes.push(newNote);
                 editState.targetNote = newNote;

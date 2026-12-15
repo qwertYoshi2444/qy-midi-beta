@@ -18,9 +18,14 @@ let longPressTimer = null;
 let longPressStart = null;
 let interpolationMenu = null;
 let interpolationMenuTarget = null;
+let interpolationMenuDismissPointerId = null;
 let lastInterpolationClick = null;
 let controllerPanState = null;
 let velocityEditMode = 'individual';
+const activeControllerTouchPointers = new Map();
+let controllerTouchGesture = null;
+let controllerTouchSnapshot = null;
+let controllerPinchState = null;
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
 const currentTrack = () => STATE.tracks.find(track => track.id === STATE.activeTrackId);
@@ -228,6 +233,200 @@ function getCanvasPoint(event, targetCanvas = canvas) {
     };
 }
 
+function createControllerTouchSnapshot(mode = STATE.controllerMode) {
+    if (mode === 'velocity') {
+        return {
+            mode,
+            noteValues: new Map(STATE.notes.map(note => [note, Number(note.velocity ?? 100)])),
+            noteSelections: new Map(STATE.notes.map(note => [note, !!note.selected]))
+        };
+    }
+
+    const track = currentTrack();
+    if (!track) return { mode };
+    const field = modeField(mode);
+    const channel = getTrackMidiChannel(track);
+    return {
+        mode,
+        field,
+        tracks: STATE.tracks
+            .filter(owner => getTrackMidiChannel(owner) === channel)
+            .map(owner => ({
+                owner,
+                hadField: Array.isArray(owner[field]),
+                events: (owner[field] || []).map(item => ({ ...item }))
+            }))
+    };
+}
+
+function restoreControllerTouchSnapshot(snapshot) {
+    if (!snapshot) return;
+    if (snapshot.mode === 'velocity') {
+        snapshot.noteValues?.forEach((value, note) => { note.velocity = value; });
+        snapshot.noteSelections?.forEach((selected, note) => { note.selected = selected; });
+        return;
+    }
+    if (!snapshot.field || !snapshot.tracks) return;
+    snapshot.tracks.forEach(({ owner, hadField, events }) => {
+        if (hadField) owner[snapshot.field] = events.map(item => ({ ...item }));
+        else delete owner[snapshot.field];
+    });
+}
+
+function rollbackControllerTouchEditForPinch() {
+    if (controllerTouchGesture !== 'editing') return;
+    const snapshot = controllerTouchSnapshot;
+    restoreControllerTouchSnapshot(snapshot);
+    const pitchBendChanged = snapshot?.mode === 'pitchBend';
+    dragState = null;
+    clearLongPressTimer();
+    controllerTouchSnapshot = null;
+    if (pitchBendChanged) refreshActivePitchBends();
+    setControllerHoverTarget(null);
+    renderAll();
+}
+
+function getControllerPinchInfo() {
+    const pointerIds = Array.from(activeControllerTouchPointers.keys()).slice(0, 2);
+    if (pointerIds.length < 2) return null;
+    const first = activeControllerTouchPointers.get(pointerIds[0]);
+    const second = activeControllerTouchPointers.get(pointerIds[1]);
+    if (!first || !second) return null;
+    return {
+        pointerIds,
+        distX: Math.max(10, Math.abs(first.x - second.x)),
+        distY: Math.max(10, Math.abs(first.y - second.y)),
+        centerX: (first.x + second.x) / 2,
+        centerY: (first.y + second.y) / 2
+    };
+}
+
+function startControllerPinch() {
+    const info = getControllerPinchInfo();
+    controllerPinchState = info ? { pointerIds: info.pointerIds, info } : null;
+}
+
+function updateControllerPinch() {
+    const current = getControllerPinchInfo();
+    if (!current || !controllerPinchState) {
+        startControllerPinch();
+        return;
+    }
+    if (current.pointerIds.some((id, index) => id !== controllerPinchState.pointerIds[index])) {
+        controllerPinchState = { pointerIds: current.pointerIds, info: current };
+        return;
+    }
+
+    const previous = controllerPinchState.info;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+    const previousCenterX = (previous.centerX - rect.left) * scaleX;
+    const currentCenterX = (current.centerX - rect.left) * scaleX;
+    const oldZoomX = Math.max(0.05, Number(STATE.targetZoomX) || 1);
+
+    if (previous.distX > 15 && current.distX > 15) {
+        const anchoredTick = previousCenterX / oldZoomX + STATE.targetScrollTick;
+        STATE.targetZoomX = Math.max(0.05, Math.min(10, oldZoomX * (current.distX / previous.distX)));
+        STATE.targetScrollTick = Math.max(0, anchoredTick - currentCenterX / STATE.targetZoomX);
+    } else {
+        STATE.targetScrollTick = Math.max(0, STATE.targetScrollTick - (currentCenterX - previousCenterX) / oldZoomX);
+    }
+
+    if (STATE.controllerMode === 'pitchBend') {
+        const track = currentTrack();
+        if (track) {
+            const halfHeight = Math.max(1, canvas.height / 2 - 8);
+            const previousCenterY = (previous.centerY - rect.top) * scaleY;
+            const currentCenterY = (current.centerY - rect.top) * scaleY;
+            const oldRange = getPitchBendViewRange(track, true);
+            const oldCenter = getPitchBendViewCenter(track, true);
+
+            if (previous.distY > 15 && current.distY > 15) {
+                const anchoredSemitone = oldCenter + ((canvas.height / 2 - previousCenterY) / halfHeight) * oldRange;
+                const nextRange = Math.max(0.0625, Math.min(128, oldRange * (previous.distY / current.distY)));
+                const nextCenter = anchoredSemitone - ((canvas.height / 2 - currentCenterY) / halfHeight) * nextRange;
+                setPitchBendViewTarget(track, nextRange, nextCenter);
+            } else {
+                const nextCenter = oldCenter + ((currentCenterY - previousCenterY) / halfHeight) * oldRange;
+                setPitchBendViewTarget(track, oldRange, nextCenter);
+            }
+        }
+    }
+
+    STATE.activeEditorSurface = 'controller';
+    controllerPinchState = { pointerIds: current.pointerIds, info: current };
+    startLerpAnimation();
+}
+
+function beginControllerTouchPointer(event) {
+    activeControllerTouchPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    try { canvas?.setPointerCapture?.(event.pointerId); } catch (_) {}
+
+    if (controllerTouchGesture === 'pinching') return false;
+
+    if (activeControllerTouchPointers.size >= 2) {
+        rollbackControllerTouchEditForPinch();
+        controllerTouchGesture = 'pinching';
+        startControllerPinch();
+        return false;
+    }
+
+    if (controllerTouchGesture === 'suppressed') return false;
+    if (controllerTouchGesture === null) {
+        controllerTouchGesture = 'editing';
+        controllerTouchSnapshot = createControllerTouchSnapshot();
+        return true;
+    }
+    return false;
+}
+
+function updateControllerTouchPointer(event) {
+    const point = activeControllerTouchPointers.get(event.pointerId);
+    if (!point) return false;
+    point.x = event.clientX;
+    point.y = event.clientY;
+    if (controllerTouchGesture === 'pinching') {
+        event.preventDefault();
+        updateControllerPinch();
+        return true;
+    }
+    return controllerTouchGesture === 'suppressed';
+}
+
+function finishControllerTouchPointer(event) {
+    if (!activeControllerTouchPointers.has(event.pointerId)) return false;
+    const gesture = controllerTouchGesture;
+    activeControllerTouchPointers.delete(event.pointerId);
+
+    if (gesture === 'pinching' || gesture === 'suppressed') {
+        if (activeControllerTouchPointers.size >= 2) {
+            controllerTouchGesture = 'pinching';
+            startControllerPinch();
+        } else if (activeControllerTouchPointers.size === 1) {
+            // Never turn the remaining finger of a pinch into an edit gesture.
+            controllerTouchGesture = 'suppressed';
+            controllerPinchState = null;
+        } else {
+            controllerTouchGesture = null;
+            controllerTouchSnapshot = null;
+            controllerPinchState = null;
+        }
+        return true;
+    }
+
+    if (gesture === 'editing') {
+        if (activeControllerTouchPointers.size === 0) {
+            controllerTouchGesture = null;
+            controllerTouchSnapshot = null;
+        } else {
+            controllerTouchGesture = 'suppressed';
+            controllerTouchSnapshot = null;
+        }
+    }
+    return false;
+}
+
 function clearLongPressTimer() {
     if (longPressTimer) clearTimeout(longPressTimer);
     longPressTimer = null;
@@ -415,11 +614,11 @@ function onControllerWheel(event) {
     if (event.altKey) {
         const pointerRatio = (canvas.height / 2 - y) / halfHeight;
         const anchoredSemitone = targetCenter + pointerRatio * targetRange;
-        const nextRange = Math.max(0.0625, Math.min(128, targetRange * (event.deltaY > 0 ? 0.9 : 1.1)));
+        const nextRange = Math.max(0.0625, Math.min(128, targetRange * (event.deltaY > 0 ? 1.1 : 0.9)));
         const nextCenter = anchoredSemitone - pointerRatio * nextRange;
         setPitchBendViewTarget(track, nextRange, nextCenter);
     } else {
-        const nextCenter = targetCenter + direction * Math.max(0.1, targetRange * 0.12);
+        const nextCenter = targetCenter - direction * Math.max(0.1, targetRange * 0.12);
         setPitchBendViewTarget(track, targetRange, nextCenter);
     }
     startLerpAnimation();
@@ -478,7 +677,27 @@ function updateAutomationEvent(eventId, trackId, mode, tick, value) {
 }
 
 function onPointerDown(event) {
-    if ((dragState && dragState.pointerId !== event.pointerId) || (controllerPanState && controllerPanState.pointerId !== event.pointerId)) return;
+    // A second touch must reach the gesture manager even while the first
+    // pointer owns an active edit; it will roll that edit back before pinching.
+    if (event.pointerType !== 'touch' && ((dragState && dragState.pointerId !== event.pointerId) || (controllerPanState && controllerPanState.pointerId !== event.pointerId))) return;
+
+    // Dismissing an open interpolation menu must not fall through to point
+    // creation, even when Pointer Capture retargets the same pointer to canvas.
+    if (interpolationMenuDismissPointerId === event.pointerId) {
+        interpolationMenuDismissPointerId = null;
+        event.preventDefault();
+        return;
+    }
+    if (interpolationMenu && !interpolationMenu.hidden) {
+        event.preventDefault();
+        return;
+    }
+
+    if (event.pointerType === 'touch') {
+        event.preventDefault();
+        if (!beginControllerTouchPointer(event)) return;
+    }
+
     if (event.button === 1) {
         event.preventDefault();
         hideInterpolationMenu();
@@ -558,8 +777,27 @@ function onPointerDown(event) {
                 longPressStart = { x: event.clientX, y: event.clientY, hit, pointerId: event.pointerId };
                 longPressTimer = setTimeout(() => {
                     if (dragState?.pointerId === event.pointerId && dragState.kind === 'pitchBend' && !dragState.changed) {
+                        const menuX = longPressStart?.x ?? event.clientX;
+                        const menuY = longPressStart?.y ?? event.clientY;
                         dragState = null;
-                        openInterpolationMenu(hit, longPressStart?.x ?? event.clientX, longPressStart?.y ?? event.clientY);
+                        clearLongPressTimer();
+
+                        // Release capture before showing the menu. Otherwise a
+                        // later touch on Step/Linear can still be retargeted to
+                        // this canvas and run the new-point creation path.
+                        try {
+                            if (canvas?.hasPointerCapture?.(event.pointerId)) {
+                                canvas.releasePointerCapture(event.pointerId);
+                            }
+                        } catch (_) {}
+                        activeControllerTouchPointers.delete(event.pointerId);
+                        if (activeControllerTouchPointers.size === 0) {
+                            controllerTouchGesture = null;
+                            controllerTouchSnapshot = null;
+                            controllerPinchState = null;
+                        }
+                        openInterpolationMenu(hit, menuX, menuY);
+                        return;
                     }
                     clearLongPressTimer();
                 }, 520);
@@ -584,6 +822,9 @@ function onPointerDown(event) {
 }
 
 function onPointerMove(event) {
+    if (event.pointerType === 'touch' && activeControllerTouchPointers.has(event.pointerId)) {
+        if (updateControllerTouchPointer(event)) return;
+    }
     if (controllerPanState && (controllerPanState.pointerId === undefined || event.pointerId === controllerPanState.pointerId)) {
         const dx = event.clientX - controllerPanState.lastX;
         const dy = event.clientY - controllerPanState.lastY;
@@ -741,6 +982,13 @@ function onPointerCancel(event) {
     else renderAll();
 }
 
+function handleControllerPointerEnd(event, cancelled = false) {
+    const skipEditEnd = finishControllerTouchPointer(event);
+    if (skipEditEnd) return;
+    if (cancelled) onPointerCancel(event);
+    else onPointerUp(event);
+}
+
 export function initControllerEvents(controllerCanvas, selectionCanvas = null) {
     canvas = controllerCanvas;
     rangeCanvas = selectionCanvas;
@@ -749,9 +997,9 @@ export function initControllerEvents(controllerCanvas, selectionCanvas = null) {
         canvas.addEventListener('pointerdown', onPointerDown);
         canvas.addEventListener('wheel', onControllerWheel, { passive: false });
         canvas.addEventListener('pointermove', onPointerMove);
-        canvas.addEventListener('pointerup', onPointerUp);
-        canvas.addEventListener('pointercancel', onPointerCancel);
-        canvas.addEventListener('lostpointercapture', onPointerCancel);
+        canvas.addEventListener('pointerup', event => handleControllerPointerEnd(event, false));
+        canvas.addEventListener('pointercancel', event => handleControllerPointerEnd(event, true));
+        canvas.addEventListener('lostpointercapture', event => handleControllerPointerEnd(event, true));
         canvas.addEventListener('dblclick', event => {
             if (STATE.controllerMode !== 'pitchBend') return;
             const { x, y } = getCanvasPoint(event);
@@ -920,6 +1168,7 @@ export function setupControllerUI() {
     const modal = document.getElementById('controller-randomizer-modal');
     controllerHelp = document.getElementById('controller-help');
     interpolationMenu = document.getElementById('pitch-bend-interpolation-menu');
+    interpolationMenu?.addEventListener('pointerdown', event => event.stopPropagation());
     interpolationMenu?.querySelectorAll('[data-interpolation]').forEach(button => {
         button.addEventListener('click', event => {
             event.preventDefault();
@@ -928,7 +1177,15 @@ export function setupControllerUI() {
         });
     });
     document.addEventListener('pointerdown', event => {
-        if (interpolationMenu && !interpolationMenu.hidden && !interpolationMenu.contains(event.target)) {
+        if (!interpolationMenu || interpolationMenu.hidden || interpolationMenu.contains(event.target)) return;
+        // Pointer capture can temporarily retarget a menu tap to the canvas.
+        // Use the physical coordinates as a fallback so a menu-item tap is not
+        // mistaken for an outside tap.
+        const rect = interpolationMenu.getBoundingClientRect();
+        const isInsideMenu = event.clientX >= rect.left && event.clientX <= rect.right
+            && event.clientY >= rect.top && event.clientY <= rect.bottom;
+        if (!isInsideMenu) {
+            if (canvas?.contains(event.target)) interpolationMenuDismissPointerId = event.pointerId;
             hideInterpolationMenu();
         }
     }, true);
