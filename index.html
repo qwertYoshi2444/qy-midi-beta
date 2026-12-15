@@ -36,6 +36,8 @@
             --accent-hover: #ff7a1f;
             --accent-border: #cc5200;
             --accent-soft: rgba(255, 102, 0, 0.16);
+            --record: #e54862;
+            --record-border: #b9344d;
 
             --danger: #e04444;
             --danger-border: #b32929;
@@ -53,13 +55,25 @@
             box-sizing: border-box;
         }
 
+        /* Prevent accidental selection/callouts across editor controls. */
+        html, body, body * {
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+        textarea, select, [contenteditable="true"], [contenteditable=""] {
+            -webkit-touch-callout: default;
+            -webkit-user-select: text;
+            user-select: text;
+        }
+
         body { 
             margin: 0; padding: 0; 
             background-color: var(--bg-panel); color: var(--text-primary); 
             font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; 
-            overflow: hidden; 
-            user-select: none;
-            touch-action: none;
+            overflow: hidden;
+            touch-action: auto;
             overscroll-behavior: none;
             padding-bottom: env(safe-area-inset-bottom);
             padding-top: env(safe-area-inset-top);
@@ -116,6 +130,7 @@
         }
         .top-menu-dropdown {
             display: none;
+            touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
             position: absolute;
             top: 24px;
             left: 0;
@@ -151,6 +166,11 @@
         .top-menu-dropdown a:hover {
             background-color: var(--bg-hover);
             color: #fff;
+        }
+        .top-menu-dropdown a.disabled,
+        .top-menu-dropdown a[aria-disabled="true"] {
+            opacity: 0.42;
+            pointer-events: none;
         }
         .top-menu-dropdown a .shortcut {
             color: var(--text-muted);
@@ -230,6 +250,12 @@
             border-color: var(--success-border);
             color: #fff;
         }
+        #btn-record.recording {
+            background-color: var(--record);
+            border-color: var(--record-border);
+            color: #fff;
+        }
+        .tool-btn:disabled { opacity: 0.42; cursor: not-allowed; pointer-events: none; }
 
         #btn-toggle-panel {
             width: 28px;
@@ -286,6 +312,7 @@
 
         /* レンジスライダー（フラット・縁取りなし） */
         input[type="range"]:not(.custom-scrollbar) {
+            touch-action: none;
             -webkit-appearance: none;
             appearance: none;
             background: transparent;
@@ -385,6 +412,7 @@
         
         #panel-resizer {
             position: absolute; top: 0; right: 0; width: 5px; height: 100%;
+            touch-action: none;
             cursor: col-resize; z-index: 10;
             background-color: transparent;
             transition: background-color 0.12s ease;
@@ -435,7 +463,7 @@
             flex-grow: 1; padding: 0 6px;
         }
         
-        #track-list { flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; position: relative; }
+        #track-list { flex: 1; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; position: relative; touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
         #track-list::-webkit-scrollbar { width: 6px; }
         #track-list::-webkit-scrollbar-track { background: var(--bg-inset); }
         #track-list::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 3px; }
@@ -609,6 +637,9 @@
             touch-action: none; cursor: pointer;
         }
         #grid-canvas { flex: 1; background-color: var(--bg-inset); outline: none; touch-action: none; }
+        #timeline-canvas, #grid-canvas, #controller-range-canvas, #controller-canvas, #controller-value-ruler { touch-action: none; }
+        #scroll-h { touch-action: pan-x; }
+        #scroll-v { touch-action: pan-y; }
         
         #v-scroll-container {
             width: 14px; background-color: var(--bg-inset);
@@ -655,9 +686,9 @@
         }
         #controller-toolbar label { color: var(--text-secondary); font-size: 11px; white-space: nowrap; }
         #controller-mode { width: 128px; height: 21px; font-size: 11px; }
-        #pitch-bend-range-wrap { display: flex; align-items: center; gap: 5px; }
-        #pitch-bend-range-wrap[hidden] { display: none; }
-        #pitch-bend-range { width: 96px; height: 21px; font-size: 11px; }
+        #velocity-edit-mode-wrap { display: flex; align-items: center; gap: 5px; }
+        #velocity-edit-mode-wrap[hidden] { display: none; }
+        #velocity-edit-mode { width: 112px; height: 21px; font-size: 11px; }
         #controller-snap-wrap { display: flex; align-items: center; gap: 5px; }
         #controller-snap-wrap[hidden] { display: none; }
         #controller-value-snap { width: 76px; height: 21px; font-size: 11px; }
@@ -731,7 +762,13 @@
         }
         #workspace-modal.show { display: flex; }
         body.workspace-open { touch-action: auto; }
-        #workspace-modal, .workspace-sidebar, .workspace-content { touch-action: pan-y; user-select: text; }
+        #workspace-modal { touch-action: auto; }
+        .workspace-sidebar { touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; -webkit-user-select: none; user-select: none; }
+        .workspace-content { touch-action: pan-x pan-y; -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
+        .workspace-content * { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }
+        .workspace-content button, .workspace-content button *, .workspace-content input[type="button"], .workspace-content input[type="submit"] {
+            -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+        }
         .workspace-window {
             width: min(980px, calc(100vw - 40px)); height: min(680px, calc(100dvh - 40px));
             min-width: 0; min-height: 0; display: flex; flex-direction: column;
@@ -783,6 +820,7 @@
         .workspace-content {
             min-width: 0; min-height: 0; overflow: auto;
             padding: 20px 24px 24px; background: var(--bg-panel);
+            touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
         }
         .workspace-content-inner { max-width: 720px; margin: 0 auto; }
         .workspace-page-title { margin: 0 0 4px; color: #ececec; font-size: 18px; font-weight: 650; }
@@ -834,10 +872,32 @@
         .workspace-action.primary:hover { background: var(--accent-hover); }
 
         .workspace-help-article { color: var(--text-primary); font-size: 12px; line-height: 1.65; }
+        .workspace-help-category { margin: 0 0 7px; color: var(--accent); font-size: 9px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; }
         .workspace-help-article h2 { margin: 0 0 6px; color: #ececec; font-size: 18px; font-weight: 650; }
-        .workspace-help-article h3 { margin: 16px 0 6px; color: #e2e2e2; font-size: 13px; }
+        .workspace-help-subtitle { margin: 0 0 20px !important; color: var(--text-secondary) !important; font-size: 11px; }
+        .workspace-help-article h3 { margin: 19px 0 7px; color: #e2e2e2; font-size: 13px; font-weight: 650; }
+        .workspace-help-article h4 { margin: 14px 0 5px; color: #d7dcde; font-size: 12px; font-weight: 650; }
         .workspace-help-article p { margin: 6px 0 10px; color: var(--text-secondary); }
-        .workspace-help-article ul { margin: 6px 0 12px; padding-left: 18px; color: var(--text-secondary); }
+        .workspace-help-article ul, .workspace-help-article ol { margin: 6px 0 12px; padding-left: 20px; color: var(--text-secondary); }
+        .workspace-help-article li { margin: 3px 0; padding-left: 2px; }
+        .workspace-help-article strong { color: var(--text-primary); font-weight: 700; }
+        .workspace-help-article em { color: #c4cbd0; }
+        .workspace-help-article a { color: #ff9b59; text-decoration: underline; text-underline-offset: 2px; }
+        .workspace-help-article a:hover { color: #ffc096; }
+        .workspace-help-article code { padding: 1px 4px; border: 1px solid #42494d; border-radius: 3px; background: #202426; color: #e7b48d; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.92em; }
+        .workspace-help-article pre { overflow: auto; margin: 10px 0 14px; padding: 11px 12px; border: 1px solid var(--border-panel); border-radius: var(--radius-sm); background: #1f2325; color: #d7dcde; line-height: 1.5; }
+        .workspace-help-article pre code { padding: 0; border: 0; background: transparent; color: inherit; font-size: 11px; }
+        .workspace-help-article blockquote { margin: 12px 0; padding: 9px 12px; border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; background: var(--bg-surface); color: var(--text-primary); }
+        .workspace-help-article blockquote p:last-child { margin-bottom: 0; }
+        .workspace-help-article hr { height: 1px; margin: 18px 0; border: 0; background: var(--border-panel); }
+        .workspace-help-table-wrap { max-width: 100%; overflow-x: auto; touch-action: pan-x; -webkit-overflow-scrolling: touch; margin: 10px 0 14px; border: 1px solid var(--border-panel); border-radius: var(--radius-sm); }
+        .workspace-help-article table { width: 100%; border-collapse: collapse; font-size: 11px; }
+        .workspace-help-article th, .workspace-help-article td { padding: 7px 9px; border-bottom: 1px solid var(--border-panel); text-align: left; vertical-align: top; }
+        .workspace-help-article th { background: var(--bg-surface); color: var(--text-primary); font-weight: 650; white-space: nowrap; }
+        .workspace-help-article td { color: var(--text-secondary); }
+        .workspace-help-article tr:last-child td { border-bottom: 0; }
+        .workspace-help-article img { display: block; max-width: 100%; height: auto; margin: 12px auto; border: 1px solid var(--border-panel); border-radius: var(--radius-sm); }
+        .workspace-help-article input[type="checkbox"] { width: 12px; height: 12px; margin: 0 5px 0 0; vertical-align: -2px; accent-color: var(--accent); }
         .workspace-help-callout {
             margin: 12px 0; padding: 10px 12px;
             border-left: 3px solid var(--accent); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
@@ -906,7 +966,8 @@
         }
         .modal-overlay.show { display: block; }
         
-        #synth-modal { width: 330px; }
+        #synth-modal { width: 330px; max-width: calc(100vw - 24px); }
+        #quantize-modal { width: 300px; max-width: calc(100vw - 24px); }
         #ref-settings-modal { width: 310px; }
         #color-picker-modal { width: 236px; padding: 14px 16px; }
         #midi-load-modal { width: 320px; }
@@ -933,13 +994,18 @@
             border-radius: var(--radius-md);
         }
         .knob-wrapper { display: flex; flex-direction: column; align-items: center; width: 64px; }
-        .knob { width: 38px; height: 38px; position: relative; cursor: ns-resize; }
+        .knob { width: 38px; height: 38px; position: relative; cursor: ns-resize; touch-action: none; }
         .knob svg { width: 100%; height: 100%; transform: rotate(135deg); pointer-events: none; }
         .knob-bg, .knob-val { fill: none; stroke-width: 4; stroke-linecap: round; stroke-dasharray: 70.686 100; }
         .knob-bg { stroke: var(--bg-inset); stroke-dashoffset: 0; }
         .knob-val { stroke: var(--accent); stroke-dashoffset: 70.686; transition: stroke-dashoffset 0.05s linear; }
         .knob-label { font-size: 10px; color: var(--text-secondary); margin-top: 6px; font-weight: 600; }
         .knob-value-disp { font-size: 10px; color: var(--text-primary); margin-top: 1px; font-variant-numeric: tabular-nums; }
+        .synth-section-label { margin-top: 12px; font-size: 9px; line-height: 1.2; color: var(--text-muted); font-weight: 700; letter-spacing: 1px; }
+        .synth-knobs.swing-knobs { justify-content: center; margin-top: 6px; padding: 9px 6px; gap: 14px; }
+        #swing-division { width: 92px; height: 26px; align-self: center; font-size: 11px; }
+        .quantize-warning { margin-top: 10px; color: var(--text-muted); font-size: 10px; line-height: 1.45; }
+        .quantize-confirm-text { margin: 8px 0 12px; color: var(--text-secondary); font-size: 11px; line-height: 1.5; }
         
         .modal-btn-group { display: flex; gap: 8px; margin-top: 16px; }
         .modal-btn {
@@ -1038,7 +1104,7 @@
             .top-menu-dropdown a { padding: 10px 14px; font-size: 13px; }
 
             #toolbar { height: 46px; padding: 0 8px; }
-            #toolbar-scroll-area { overflow-x: auto; gap: 6px; }
+            #toolbar-scroll-area { overflow-x: auto; gap: 6px; touch-action: pan-x; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
             #toolbar-scroll-area::-webkit-scrollbar { display: none; }
             
             .tool-btn { height: 32px; padding: 0 10px; font-size: 13px; }
@@ -1054,7 +1120,7 @@
             #transpose-input { width: 52px; }
             #master-vol-slider { width: 110px; }
             #controller-mode { width: 108px; }
-            #pitch-bend-range { width: 82px; }
+            #velocity-edit-mode { width: 100px; }
             #controller-value-snap { width: 68px; }
         }
     </style>
@@ -1116,7 +1182,10 @@
                 <button class="tool-btn" id="btn-play" title="Play/Stop (Space)">
                     <svg viewBox="0 0 24 24" fill="currentColor" id="icon-play"><path d="M8 5v14l11-7z"/></svg> <span id="label-play">Play</span>
                 </button>
-                <button class="tool-btn" id="btn-loop" title="Toggle Loop (L)">
+                <button class="tool-btn" id="btn-record" title="Record Keyboard Input" aria-label="Record Keyboard Input" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="7.5"/></svg>
+                </button>
+                <button class="tool-btn" id="btn-loop" title="Toggle Loop (Shift+L)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>
                 </button>
                 <button class="tool-btn" id="btn-auto-scroll" title="Auto Scroll">
@@ -1134,16 +1203,16 @@
             </div>
             
             <div class="tool-btn-group">
-                <button class="tool-btn active" id="btn-draw" title="Draw (1)">
+                <button class="tool-btn active" id="btn-draw" title="Draw (Shift+1)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path><path d="M2 2l7.586 7.586"></path><circle cx="11" cy="11" r="2"></circle></svg> Draw
                 </button>
-                <button class="tool-btn" id="btn-select" title="Select (2)">
+                <button class="tool-btn" id="btn-select" title="Select (Shift+2)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect></svg> Select
                 </button>
-                <button class="tool-btn" id="btn-mute" title="Mute (3)">
+                <button class="tool-btn" id="btn-mute" title="Mute (Shift+3)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg> Mute
                 </button>
-                <button class="tool-btn" id="btn-delete" title="Delete (4)">
+                <button class="tool-btn" id="btn-delete" title="Delete (Shift+4)">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H7L3 16C2.5 15.5 2.5 14.5 3 14L13 4C13.5 3.5 14.5 3.5 15 4L20 9C20.5 9.5 20.5 10.5 20 11L11 20H20V20Z"/><line x1="18" y1="13" x2="11" y2="20"/></svg> Delete
                 </button>
             </div>
@@ -1177,10 +1246,6 @@
                     <input type="number" id="rate-input" value="1.0" min="0.25" max="2.0" step="0.05">
                 </div>
 
-                <button class="tool-btn" id="btn-toggle-spectro" title="Toggle Spectrogram (Analyzer)">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg> Spec
-                </button>
-
                 <div class="toolbar-field">
                     <label for="transpose-input" class="toolbar-label" title="Global Transpose">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
@@ -1194,6 +1259,14 @@
                     </label>
                     <input type="range" id="master-vol-slider" class="volume-slider" min="0" max="150" value="100">
                 </div>
+
+                <button class="tool-btn" id="btn-toggle-metronome" type="button" aria-pressed="false" title="Toggle Metronome">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19h16"></path><path d="M6 19l4-14h4l4 14"></path><path d="M12 8l3 5"></path></svg> Metronome
+                </button>
+
+                <button class="tool-btn" id="btn-toggle-spectro" title="Toggle Spectrogram (Analyzer)">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg> Spec
+                </button>
             </div>
         </div>
 
@@ -1252,9 +1325,12 @@
                             <option value="pan">Pan / CC10</option>
                             <option value="pitchBend">Pitch Bend</option>
                         </select>
-                        <div id="pitch-bend-range-wrap" hidden>
-                            <label for="pitch-bend-range">Range</label>
-                            <select id="pitch-bend-range" aria-label="Pitch Bend range"></select>
+                        <div id="velocity-edit-mode-wrap" hidden>
+                            <label for="velocity-edit-mode">Edit</label>
+                            <select id="velocity-edit-mode" aria-label="Velocity editing mode">
+                                <option value="individual">Individual</option>
+                                <option value="draw">Draw</option>
+                            </select>
                         </div>
                         <div id="controller-snap-wrap">
                             <label for="controller-value-snap">Value step</label>
@@ -1285,6 +1361,7 @@
     <a href="#" id="ctx-menu-link">🔗 Create Link</a>
     <a href="#" id="ctx-menu-separate">Separate Harmonies</a>
     <a href="#" id="ctx-menu-merge">Merge Selected Tracks</a>
+    <a href="#" id="ctx-menu-quantize">Quantize...</a>
     <a href="#" id="ctx-menu-delete" class="danger">Delete</a>
 </div>
 
@@ -1332,8 +1409,52 @@
             <div class="knob-label">Release</div><div class="knob-value-disp">5ms</div>
         </div>
     </div>
+    <div class="synth-section-label">TIMING</div>
+    <div class="synth-knobs swing-knobs">
+        <div class="knob-wrapper" data-param="swing">
+            <div class="knob" role="slider" aria-label="Swing" aria-valuemin="0" aria-valuemax="100" tabindex="0">
+                <svg viewBox="0 0 40 40"><circle class="knob-bg" cx="20" cy="20" r="15"></circle><circle class="knob-val" cx="20" cy="20" r="15"></circle></svg>
+            </div>
+            <div class="knob-label">Swing</div><div class="knob-value-disp">0%</div>
+        </div>
+        <select id="swing-division" aria-label="Swing note division" title="Swing note division">
+            <option value="8">1/8 note</option>
+            <option value="16" selected>1/16 note</option>
+            <option value="32">1/32 note</option>
+        </select>
+    </div>
     <div class="modal-btn-group">
         <button class="modal-btn primary" id="modal-close">Done</button>
+    </div>
+</div>
+
+<!-- Quantize Modal -->
+<div class="modal-overlay" id="quantize-modal" role="dialog" aria-modal="true" aria-labelledby="quantize-title">
+    <div class="modal-title" id="quantize-title">Quantize</div>
+    <div id="quantize-main">
+        <div class="modal-row">
+            <label for="quantize-resolution">Grid Resolution</label>
+            <select id="quantize-resolution">
+                <option value="1/64">1/64</option>
+                <option value="1/32">1/32</option>
+                <option value="1/16" selected>1/16</option>
+                <option value="1/8">1/8</option>
+                <option value="1/4">1/4</option>
+            </select>
+        </div>
+        <div class="quantize-warning">Target: <span id="quantize-track-name"></span></div>
+        <div class="quantize-warning">Undo is available after applying.</div>
+        <div class="modal-btn-group">
+            <button class="modal-btn" id="quantize-cancel">Cancel</button>
+            <button class="modal-btn primary" id="quantize-apply">Apply</button>
+        </div>
+    </div>
+    <div id="quantize-confirmation" hidden>
+        <div class="quantize-confirm-text">This will permanently change note positions. Continue?</div>
+        <div class="modal-btn-group">
+            <button class="modal-btn" id="quantize-back">Back</button>
+            <button class="modal-btn primary" id="quantize-confirm">Confirm</button>
+        </div>
     </div>
 </div>
 
@@ -1382,11 +1503,11 @@
 </div>
 
 <div id="pitch-bend-interpolation-menu" role="menu" aria-label="Pitch Bend interpolation" hidden>
-    <button type="button" data-interpolation="linear" role="menuitemradio" aria-checked="true">
+    <button type="button" data-interpolation="linear" role="menuitemradio" aria-checked="false">
         <svg viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13 L18 3"/></svg>
         <span>Linear</span>
     </button>
-    <button type="button" data-interpolation="step" role="menuitemradio" aria-checked="false">
+    <button type="button" data-interpolation="step" role="menuitemradio" aria-checked="true">
         <svg viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13 H12 V3 H18"/></svg>
         <span>Step</span>
     </button>
