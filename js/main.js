@@ -1,7 +1,7 @@
 import { STATE, clearSelection, addTrack, duplicateTracks, createLinkedTracks, deleteTracks, separateHarmonies, mergeTracks, TRACK_COLORS_PALETTE, loadParsedMIDI, getMaxTick, initHistory, performUndo, performRedo, saveHistory, getSelectedNotes, deleteSelectedNotes, getTrackMidiChannel, getMelodicTrackCount, MIDI_MELODIC_CHANNELS } from './state.js';
 import { initRenderer, renderAll, startLerpAnimation } from './renderer.js';
 import { initEvents, shiftPitch } from './events.js';
-import { updateReferenceVolume, loadReferenceAudio, updateMasterVolume, stopAllSounds, startScheduler, playReferenceAudio, stopReferenceAudio, evaluateMuteSolo, updateReferencePlaybackParams } from './audio-engine.js';
+import { updateReferenceVolume, loadReferenceAudio, updateMasterVolume, updateMetronomeVolume, syncMetronomePlaybackEnabled, stopAllSounds, startScheduler, playReferenceAudio, stopReferenceAudio, evaluateMuteSolo, updateReferencePlaybackParams } from './audio-engine.js';
 import { exportToMIDI, parseMIDI } from './midi-io.js';
 import { copyNotes, cutNotes, pasteNotes } from './clipboard.js';
 import { rewindToStart } from './playback.js';
@@ -13,6 +13,8 @@ import { initSettings } from './settings.js';
 import { initHelp } from './help.js';
 import { initProjectIO, initUnsavedProtection, isProjectDirty } from './project-io.js';
 import { initAutosave } from './autosave.js';
+import { initKeyboardRecording } from './keyboard-recording.js';
+import { initQuantize, openQuantizeModal } from './quantize.js';
 
 let editingTrackId = null; 
 let editingColorTrackId = null;
@@ -52,6 +54,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     initRenderer(gridCvs, keyCvs, timeCvs, controllerCvs, controllerRangeCvs, controllerRulerCvs);
     initEvents(gridCvs);
+    initKeyboardRecording({ renderAll, showToast });
+    initQuantize();
     initControllerEvents(controllerCvs, controllerRangeCvs);
 
     window.addEventListener('resize', () => { resizeCanvas(); updateMobilePanel(); });
@@ -124,6 +128,14 @@ document.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('qym:preferences-changed', event => {
         const p = event.detail;
         STATE.snap = p.snap;
+        updateMetronomeVolume();
+        syncMetronomePlaybackEnabled(p.metronomeEnabled);
+        const metronomeButton = document.getElementById('btn-toggle-metronome');
+        if (metronomeButton) {
+            metronomeButton.classList.toggle('active', Boolean(p.metronomeEnabled));
+            metronomeButton.setAttribute('aria-pressed', String(Boolean(p.metronomeEnabled)));
+            metronomeButton.title = `Metronome: ${p.metronomeEnabled ? 'On' : 'Off'}`;
+        }
         STATE.lastDuration = p.defaultNoteDuration;
         STATE.controllerMode = p.controllerMode;
         STATE.playbackRate = p.playbackRate;
@@ -400,6 +412,7 @@ function setupTopMenuBar() {
 
     document.getElementById('menu-edit-undo').addEventListener('click', (e) => {
         e.preventDefault();
+        if (STATE.isRecording || STATE.isCountingIn) return;
         const msg = performUndo();
         if (msg) showToast(msg);
         setupTrackPanel();
@@ -409,6 +422,7 @@ function setupTopMenuBar() {
     });
     document.getElementById('menu-edit-redo').addEventListener('click', (e) => {
         e.preventDefault();
+        if (STATE.isRecording || STATE.isCountingIn) return;
         const msg = performRedo();
         if (msg) showToast(msg);
         setupTrackPanel();
@@ -502,6 +516,18 @@ function setupToolbar() {
         });
     }
 
+    const btnToggleMetronome = document.getElementById('btn-toggle-metronome');
+    if (btnToggleMetronome) {
+        const initialMetronomeEnabled = getPreferences().metronomeEnabled;
+        btnToggleMetronome.classList.toggle('active', initialMetronomeEnabled);
+        btnToggleMetronome.setAttribute('aria-pressed', String(initialMetronomeEnabled));
+        btnToggleMetronome.title = `Metronome: ${initialMetronomeEnabled ? 'On' : 'Off'}`;
+        btnToggleMetronome.addEventListener('click', () => {
+            const nextEnabled = !getPreferences().metronomeEnabled;
+            updatePreference('metronomeEnabled', nextEnabled);
+        });
+    }
+
     const btnToggleSpectro = document.getElementById('btn-toggle-spectro');
     if (btnToggleSpectro) {
         btnToggleSpectro.addEventListener('click', () => {
@@ -570,6 +596,7 @@ function setupToolbar() {
     
     if (btnUndo) {
         btnUndo.addEventListener('click', () => {
+            if (STATE.isRecording || STATE.isCountingIn) return;
             const msg = performUndo();
             if (msg) showToast(msg);
             setupTrackPanel(); 
@@ -581,6 +608,7 @@ function setupToolbar() {
     
     if (btnRedo) {
         btnRedo.addEventListener('click', () => {
+            if (STATE.isRecording || STATE.isCountingIn) return;
             const msg = performRedo();
             if (msg) showToast(msg);
             setupTrackPanel();
@@ -864,6 +892,9 @@ let dragGhost = null;
 let dragStartY = 0;
 let dragScrollInterval = null;
 let longPressTimeout = null;
+let trackReorderPointerId = null;
+let trackReorderStartY = 0;
+let dragCurrentMouseY = 0;
 
 export function setupTrackPanel() {
     const trackList = document.getElementById('track-list');
@@ -871,7 +902,7 @@ export function setupTrackPanel() {
     if (getMelodicTrackCount() > MIDI_MELODIC_CHANNELS.length) {
         const warning = document.createElement('div');
         warning.className = 'channel-allocation-warning';
-        warning.textContent = `警告：${getMelodicTrackCount()} melodic tracks / 15 channels。チャンネルを共有します。`;
+        warning.textContent = `MIDI channel limit exceeded: ${getMelodicTrackCount()} melodic tracks share 15 available channels.`;
         trackList.appendChild(warning);
     }
 
@@ -1025,13 +1056,12 @@ export function setupTrackPanel() {
         dragHandle.innerHTML = ICON_DRAG;
         dragHandle.title = "Drag to reorder (Long press on mobile)";
         
-        const startDrag = (e, clientY) => {
-            e.preventDefault();
-            e.stopPropagation();
+        const startDrag = clientY => {
             if (draggedTrackItem) return;
 
             draggedTrackItem = itemDiv;
             dragStartY = clientY;
+            dragCurrentMouseY = clientY;
             
             dragGhost = itemDiv.cloneNode(true);
             dragGhost.classList.add('dragging');
@@ -1050,24 +1080,25 @@ export function setupTrackPanel() {
             startDragScrollLoop();
         };
 
-        dragHandle.addEventListener('mousedown', (e) => {
-            if (e.button !== 0) return;
-            startDrag(e, e.clientY);
-        });
+        dragHandle.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || trackReorderPointerId !== null || draggedTrackItem) return;
+            event.preventDefault();
+            trackReorderPointerId = event.pointerId;
+            trackReorderStartY = event.clientY;
+            dragCurrentMouseY = event.clientY;
+            dragHandle.setPointerCapture?.(event.pointerId);
 
-        dragHandle.addEventListener('touchstart', (e) => {
-            const touchY = e.touches[0].clientY;
-            longPressTimeout = setTimeout(() => {
-                startDrag(e, touchY);
-            }, 400); 
-        }, { passive: false });
-
-        dragHandle.addEventListener('touchend', () => {
-            if (longPressTimeout) clearTimeout(longPressTimeout);
+            if (event.pointerType === 'touch') {
+                longPressTimeout = setTimeout(() => {
+                    if (trackReorderPointerId === event.pointerId && Math.abs(dragCurrentMouseY - trackReorderStartY) <= 8) {
+                        startDrag(trackReorderStartY);
+                    }
+                    longPressTimeout = null;
+                }, 400);
+            } else {
+                startDrag(event.clientY);
+            }
         });
-        dragHandle.addEventListener('touchmove', () => {
-            if (longPressTimeout) clearTimeout(longPressTimeout);
-        }, { passive: true });
 
         const volLabel = document.createElement('label');
         volLabel.textContent = 'Vol';
@@ -1200,7 +1231,10 @@ function handleDragMove(clientY) {
     }
 }
 
-function stopDrag() {
+function stopDrag(cancelled = false) {
+    if (longPressTimeout) clearTimeout(longPressTimeout);
+    longPressTimeout = null;
+    trackReorderPointerId = null;
     if (!draggedTrackItem) return;
 
     const trackList = document.getElementById('track-list');
@@ -1211,21 +1245,25 @@ function stopDrag() {
     }
 
     const newTracksArray = [];
-    const items = trackList.querySelectorAll('.track-item:not(.dragging)');
-    items.forEach(item => {
-        const id = parseInt(item.dataset.trackId, 10);
-        const trackObj = STATE.tracks.find(t => t.id === id);
-        if (trackObj) newTracksArray.push(trackObj);
-    });
-    
-    let orderChanged = false;
-    for (let i = 0; i < STATE.tracks.length; i++) {
-        if (STATE.tracks[i].id !== newTracksArray[i].id) {
-            orderChanged = true; break;
-        }
+    if (!cancelled) {
+        const items = trackList.querySelectorAll('.track-item:not(.dragging)');
+        items.forEach(item => {
+            const id = parseInt(item.dataset.trackId, 10);
+            const trackObj = STATE.tracks.find(t => t.id === id);
+            if (trackObj) newTracksArray.push(trackObj);
+        });
     }
 
-    STATE.tracks = newTracksArray;
+    let orderChanged = false;
+    if (!cancelled && newTracksArray.length === STATE.tracks.length) {
+        for (let i = 0; i < STATE.tracks.length; i++) {
+            if (STATE.tracks[i].id !== newTracksArray[i].id) {
+                orderChanged = true;
+                break;
+            }
+        }
+        STATE.tracks = newTracksArray;
+    }
 
     if (orderChanged) {
         saveHistory("Reorder Tracks");
@@ -1243,22 +1281,31 @@ function stopDrag() {
     setupTrackPanel();
 }
 
-window.addEventListener('mousemove', e => {
-    if (draggedTrackItem) handleDragMove(e.clientY);
-});
-window.addEventListener('touchmove', e => {
-    if (draggedTrackItem) {
-        handleDragMove(e.touches[0].clientY);
-        e.preventDefault(); 
+window.addEventListener('pointermove', event => {
+    if (trackReorderPointerId !== event.pointerId) return;
+    dragCurrentMouseY = event.clientY;
+    if (!draggedTrackItem && longPressTimeout && Math.abs(event.clientY - trackReorderStartY) > 8) {
+        clearTimeout(longPressTimeout);
+        longPressTimeout = null;
     }
-}, { passive: false });
+    if (draggedTrackItem) {
+        handleDragMove(event.clientY);
+        if (event.pointerType === 'touch') event.preventDefault();
+    }
+});
 
-window.addEventListener('mouseup', stopDrag);
-window.addEventListener('touchend', stopDrag);
-
-let dragCurrentMouseY = 0;
-window.addEventListener('mousemove', e => dragCurrentMouseY = e.clientY);
-window.addEventListener('touchmove', e => { if(draggedTrackItem) dragCurrentMouseY = e.touches[0].clientY; }, {passive:true});
+window.addEventListener('pointerup', event => {
+    if (trackReorderPointerId !== event.pointerId) return;
+    stopDrag(false);
+});
+window.addEventListener('pointercancel', event => {
+    if (trackReorderPointerId !== event.pointerId) return;
+    stopDrag(true);
+});
+window.addEventListener('lostpointercapture', event => {
+    if (trackReorderPointerId !== event.pointerId) return;
+    stopDrag(true);
+});
 
 function startDragScrollLoop() {
     const trackList = document.getElementById('track-list');
@@ -1305,6 +1352,21 @@ function showTrackMenu(e, trackId) {
     const mergeMenuBtn = document.getElementById('ctx-menu-merge');
     if (mergeMenuBtn) {
         mergeMenuBtn.style.display = (isSelected && STATE.selectedTrackIds.size >= 2) ? 'block' : 'none';
+    }
+    const quantizeMenuBtn = document.getElementById('ctx-menu-quantize');
+    if (quantizeMenuBtn) {
+        quantizeMenuBtn.style.display = track && track.linkedTo == null ? 'block' : 'none';
+        quantizeMenuBtn.onclick = (ev) => {
+            ev.preventDefault();
+            menu.classList.remove('show');
+            if (STATE.isRecording || STATE.isPlaying) {
+                showToast('Stop playback before quantizing');
+                return;
+            }
+            openQuantizeModal(trackId, quantizedTrack => {
+                showToast(`Quantized ${quantizedTrack.name}`);
+            });
+        };
     }
 
     document.getElementById('ctx-menu-duplicate').onclick = (ev) => {
@@ -1370,7 +1432,8 @@ const KNOB_CONFIG = {
     attack:  { min: 0.1, max: 1000, log: true },
     decay:   { min: 1,   max: 2000, log: true },
     sustain: { min: 0,   max: 100,  log: false },
-    release: { min: 1,   max: 3000, log: true }
+    release: { min: 1,   max: 3000, log: true },
+    swing:   { min: 0,   max: 100,  log: false }
 };
 
 function valToRatio(val, min, max, isLog) {
@@ -1384,7 +1447,7 @@ function ratioToVal(ratio, min, max, isLog) {
 }
 
 function formatKnobValue(param, val) {
-    if (param === 'sustain') return Math.round(val) + '%';
+    if (param === 'sustain' || param === 'swing') return Math.round(val) + '%';
     if (val >= 100) return Math.round(val) + 'ms';
     if (val >= 10) return val.toFixed(1) + 'ms';
     return val.toFixed(2) + 'ms';
@@ -1395,6 +1458,11 @@ function updateKnobVisual(param, ratio, displayValue) {
     if (!wrapper) return;
     const circleVal = wrapper.querySelector('.knob-val');
     const disp = wrapper.querySelector('.knob-value-disp');
+    const knob = wrapper.querySelector('.knob');
+    if (knob && param === 'swing') {
+        knob.setAttribute('aria-valuenow', String(Math.round(displayValue)));
+        knob.setAttribute('aria-valuetext', `${Math.round(displayValue)} percent`);
+    }
     
     const maxOffset = 70.686;
     const offset = maxOffset - (ratio * maxOffset);
@@ -1416,6 +1484,17 @@ function setupSynthModal() {
                 if (t) t.waveform = val;
             });
         }
+    });
+
+    const swingDivisionSelect = document.getElementById('swing-division');
+    swingDivisionSelect?.addEventListener('change', event => {
+        if (!editingTrackId) return;
+        const value = [8, 16, 32].includes(Number(event.target.value)) ? Number(event.target.value) : 16;
+        const targetIds = STATE.selectedTrackIds.has(editingTrackId) ? Array.from(STATE.selectedTrackIds) : [editingTrackId];
+        targetIds.forEach(id => {
+            const target = STATE.tracks.find(track => track.id === id);
+            if (target) target.swingDivision = value;
+        });
     });
 
     document.getElementById('synth-transpose').addEventListener('change', (e) => {
@@ -1450,6 +1529,7 @@ function setupSynthModal() {
         else if (param === 'decay') currentVal = track.decay * 1000;
         else if (param === 'sustain') currentVal = track.sustain * 100;
         else if (param === 'release') currentVal = track.release * 1000;
+        else if (param === 'swing') currentVal = Number(track.swing ?? 0);
         
         const config = KNOB_CONFIG[param];
         startRatio = valToRatio(currentVal, config.min, config.max, config.log);
@@ -1466,6 +1546,27 @@ function setupSynthModal() {
             beginDrag(param, e.touches[0].clientY);
             e.preventDefault(); 
         }, {passive: false});
+        if (param === 'swing') {
+            knob.addEventListener('keydown', e => {
+                const track = STATE.tracks.find(t => t.id === editingTrackId);
+                if (!track) return;
+                let nextValue = Number(track.swing ?? 0);
+                if (e.key === 'ArrowRight' || e.key === 'ArrowUp') nextValue = Math.min(100, nextValue + 1);
+                else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') nextValue = Math.max(0, nextValue - 1);
+                else if (e.key === 'Home') nextValue = 0;
+                else if (e.key === 'End') nextValue = 100;
+                else return;
+                e.preventDefault();
+                const targetIds = STATE.selectedTrackIds.has(editingTrackId) ? Array.from(STATE.selectedTrackIds) : [editingTrackId];
+                targetIds.forEach(id => {
+                    const target = STATE.tracks.find(t => t.id === id);
+                    if (target) target.swing = nextValue;
+                });
+                const config = KNOB_CONFIG.swing;
+                const ratio = valToRatio(nextValue, config.min, config.max, config.log);
+                updateKnobVisual('swing', ratio, nextValue);
+            });
+        }
     });
 
     const handleKnobMove = (clientY) => {
@@ -1474,7 +1575,8 @@ function setupSynthModal() {
         ratio = Math.max(0, Math.min(1, ratio));
         
         const config = KNOB_CONFIG[activeKnob];
-        const val = ratioToVal(ratio, config.min, config.max, config.log);
+        let val = ratioToVal(ratio, config.min, config.max, config.log);
+        if (activeKnob === 'swing' || activeKnob === 'sustain') val = Math.round(val);
         
         updateKnobVisual(activeKnob, ratio, val);
         
@@ -1486,6 +1588,7 @@ function setupSynthModal() {
             else if (activeKnob === 'decay') track.decay = val / 1000;
             else if (activeKnob === 'sustain') track.sustain = val / 100;
             else if (activeKnob === 'release') track.release = val / 1000;
+            else if (activeKnob === 'swing') track.swing = Math.max(0, Math.min(100, val));
         });
     };
 
@@ -1533,13 +1636,16 @@ function openSynthModal(trackId) {
     document.getElementById('modal-track-name').textContent = `${track.name} Settings`;
     document.getElementById('synth-waveform').value = track.waveform;
     document.getElementById('synth-transpose').value = track.transpose || 0; 
+    const swingDivisionSelect = document.getElementById('swing-division');
+    if (swingDivisionSelect) swingDivisionSelect.value = String([8, 16, 32].includes(Number(track.swingDivision)) ? Number(track.swingDivision) : 16);
     
-    ['attack', 'decay', 'sustain', 'release'].forEach(param => {
+    ['attack', 'decay', 'sustain', 'release', 'swing'].forEach(param => {
         let val = 0;
         if (param === 'attack') val = track.attack * 1000;
         else if (param === 'decay') val = track.decay * 1000;
         else if (param === 'sustain') val = track.sustain * 100;
         else if (param === 'release') val = track.release * 1000;
+        else if (param === 'swing') val = Number(track.swing ?? 0);
         
         const config = KNOB_CONFIG[param];
         const ratio = valToRatio(val, config.min, config.max, config.log);

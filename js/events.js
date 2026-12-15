@@ -19,17 +19,21 @@ let lastPinchDistanceX = 0;
 let lastPinchDistanceY = 0;
 let lastPinchCenter = { centerX: 0, centerY: 0 };
 
-let activeTouchId = null;
+const activeGridPointers = new Map();
+let activeGridPointerId = null;
+let activeGridMousePointerId = null;
 let lastTouchX = 0;
 let lastTouchY = 0;
 let touchHoldTimer = null;
-let isTouchEditing = false; 
+let isTouchEditing = false;
 
 // ループバー操作用の状態変数
 let isLoopDraggingStart = false;
 let isLoopDraggingEnd = false;
 
-// タイムライン長押し判定用
+// Timeline pointer / long-press state
+let timelinePointerId = null;
+let timelineLoopSnapshot = null;
 let timelineTouchTimer = null;
 let timelineTouchStartX = 0;
 let timelineTouchStartY = 0;
@@ -44,114 +48,291 @@ export function initEvents(gridCvs) {
     canvasTimeline = document.getElementById('timeline-canvas');
     const keyCvs = document.getElementById('keyboard-canvas');
 
-    document.body.addEventListener('mousedown', initAudio, { once: true });
-    document.body.addEventListener('touchstart', initAudio, { once: true, passive: true });
+    document.body.addEventListener('pointerdown', initAudio, { once: true });
     document.body.addEventListener('keydown', initAudio, { once: true });
 
     if (canvasGrid) {
-        canvasGrid.addEventListener('contextmenu', e => e.preventDefault());
-        canvasGrid.addEventListener('mousedown', onMouseDown);
+        canvasGrid.addEventListener('contextmenu', event => event.preventDefault());
+        canvasGrid.addEventListener('pointerdown', onGridPointerDown);
         canvasGrid.addEventListener('wheel', onWheel, { passive: false });
-        
-        canvasGrid.addEventListener('touchstart', onTouchStart, { passive: false });
-        canvasGrid.addEventListener('touchmove', onTouchMove, { passive: false });
-        canvasGrid.addEventListener('touchend', onTouchEnd, { passive: false });
-        canvasGrid.addEventListener('touchcancel', onTouchEnd, { passive: false });
+        canvasGrid.addEventListener('lostpointercapture', event => finishGridPointer(event, true));
     }
-    
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
+
+    window.addEventListener('pointermove', onGlobalPointerMove);
+    window.addEventListener('pointerup', event => onGlobalPointerEnd(event, false));
+    window.addEventListener('pointercancel', event => onGlobalPointerEnd(event, true));
+    window.addEventListener('lostpointercapture', event => onGlobalPointerEnd(event, true));
     window.addEventListener('keydown', onKeyDown);
 
-    // タイムラインへのタッチ操作を補完（ループドラッグとシーク用）
-    window.addEventListener('touchmove', (e) => {
-        if (timelineTouchTimer) {
-            const dx = Math.abs(e.touches[0].clientX - timelineTouchStartX);
-            const dy = Math.abs(e.touches[0].clientY - timelineTouchStartY);
-            if (dx > 10 || dy > 10) {
-                clearTimeout(timelineTouchTimer);
-                timelineTouchTimer = null;
-            }
-        }
-
-        if (isTimelineDragging || isLoopDraggingStart || isLoopDraggingEnd) {
-            e.preventDefault();
-            onMouseMove({ clientX: e.touches[0].clientX, clientY: e.touches[0].clientY });
-        }
-    }, { passive: false });
-    
-    window.addEventListener('touchend', (e) => {
-        if (timelineTouchTimer) {
-            clearTimeout(timelineTouchTimer);
-            timelineTouchTimer = null;
-        }
-        if (isTimelineDragging || isLoopDraggingStart || isLoopDraggingEnd) {
-            onMouseUp(e);
-        }
-    });
-
     if (keyCvs) {
-        keyCvs.addEventListener('mousedown', (e) => {
+        keyCvs.addEventListener('pointerdown', event => {
+            if (event.button !== 0) return;
             const rect = keyCvs.getBoundingClientRect();
-            const mouseY = e.clientY - rect.top;
-            const pitch = getPitchAtY(mouseY);
+            const pitch = getPitchAtY(event.clientY - rect.top);
             if (pitch !== -1) playPreview(pitch, STATE.activeTrackId);
         });
     }
-    
+
     if (canvasTimeline) {
-        canvasTimeline.addEventListener('contextmenu', e => e.preventDefault());
-
-        canvasTimeline.addEventListener('mousedown', (e) => {
-            if (e.button === 1) {
-                // PC: タイムライン上でのミドルクリックによるループ端移動
-                handleTimelineMiddleDown(e.clientX);
-                e.preventDefault();
-                return;
-            }
-            if (e.button !== 0) return; 
-            handleTimelinePointerDown(e.clientX, e.clientY, false);
-        });
-
-        canvasTimeline.addEventListener('touchstart', (e) => {
-            if (e.touches.length !== 1) return;
-            const clientX = e.touches[0].clientX;
-            const clientY = e.touches[0].clientY;
-            
-            timelineTouchStartX = clientX;
-            timelineTouchStartY = clientY;
-            
-            // まずは通常のシークとして処理を開始
-            isTimelineDragging = true;
-            updatePlayheadFromMouse(clientX);
-            
-            // モバイル：長押しタイマーのセット（400ms）
-            timelineTouchTimer = setTimeout(() => {
-                // 長押し成立：シークを中断し、ループ設定モードへ
-                isTimelineDragging = false;
-                
-                const rect = canvasTimeline.getBoundingClientRect();
-                const rawTick = xToTick(timelineTouchStartX - rect.left);
-                
-                // 近い方のループ端点を判定
-                const distStart = Math.abs(rawTick - STATE.loopStart);
-                const distEnd = Math.abs(rawTick - STATE.loopEnd);
-                
-                if (distStart <= distEnd) {
-                    isLoopDraggingStart = true;
-                } else {
-                    isLoopDraggingEnd = true;
-                }
-                
-                applyLoopDrag(timelineTouchStartX);
-            }, 400);
-
-            e.preventDefault();
-        }, { passive: false });
+        canvasTimeline.addEventListener('contextmenu', event => event.preventDefault());
+        canvasTimeline.addEventListener('pointerdown', onTimelinePointerDown);
+        canvasTimeline.addEventListener('lostpointercapture', event => finishTimelinePointer(event, true));
     }
 
     const btnPlay = document.getElementById('btn-play');
     if (btnPlay) btnPlay.addEventListener('click', togglePlayback);
+}
+
+function onGridPointerDown(event) {
+    if (event.pointerType === 'touch') {
+        event.preventDefault();
+        activeGridPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        canvasGrid.setPointerCapture?.(event.pointerId);
+
+        if (activeGridPointers.size >= 2) {
+            clearGridTouchHold();
+            if (isTouchEditing) {
+                onMouseUp(makeTouchSynthEvent(lastTouchX, lastTouchY, event.pointerId));
+            }
+            activeGridPointerId = null;
+            isTouchEditing = false;
+            isPinching = true;
+            resetEditState();
+            STATE.selectionBox.active = false;
+            const points = Array.from(activeGridPointers.values()).slice(0, 2);
+            const info = getPinchInfo(points);
+            lastPinchDistanceX = info.distX;
+            lastPinchDistanceY = info.distY;
+            lastPinchCenter = info;
+            return;
+        }
+
+        if (isPinching) return;
+        activeGridPointerId = event.pointerId;
+        lastTouchX = event.clientX;
+        lastTouchY = event.clientY;
+        isTouchEditing = false;
+        clearGridTouchHold();
+        touchHoldTimer = setTimeout(() => {
+            if (activeGridPointerId === event.pointerId && !isPinching) startTouchEdit();
+        }, 80);
+        return;
+    }
+
+    if (event.button !== 0 && event.button !== 1 && !(event.button === 2 && STATE.currentTool === 'draw')) return;
+    activeGridMousePointerId = event.pointerId;
+    canvasGrid.setPointerCapture?.(event.pointerId);
+    onMouseDown(event);
+}
+
+function clearGridTouchHold() {
+    if (touchHoldTimer) clearTimeout(touchHoldTimer);
+    touchHoldTimer = null;
+}
+
+function makeTouchSynthEvent(clientX, clientY, pointerId = activeGridPointerId) {
+    return {
+        clientX, clientY, button: 0, buttons: 0,
+        ctrlKey: false, shiftKey: false, altKey: false,
+        pointerType: 'touch', pointerId
+    };
+}
+
+function onGlobalPointerMove(event) {
+    if (timelinePointerId === event.pointerId) {
+        moveTimelinePointer(event);
+        return;
+    }
+    if (activeGridPointers.has(event.pointerId)) {
+        moveGridTouchPointer(event);
+        return;
+    }
+    if (activeGridMousePointerId === event.pointerId) {
+        onMouseMove(event);
+        return;
+    }
+    // Keep mouse hover/cursor feedback when no pointer is captured for editing.
+    if (event.pointerType === 'mouse' && canvasGrid?.contains(event.target)) onMouseMove(event);
+}
+
+function onGlobalPointerEnd(event, cancelled) {
+    if (timelinePointerId === event.pointerId) {
+        finishTimelinePointer(event, cancelled);
+        return;
+    }
+    if (activeGridPointers.has(event.pointerId)) {
+        finishGridPointer(event, cancelled);
+        return;
+    }
+    if (activeGridMousePointerId === event.pointerId) {
+        activeGridMousePointerId = null;
+        onMouseUp({ ...event, button: isMiddleDragging ? 1 : 0 });
+    }
+}
+
+function finishGridPointer(event, cancelled = false) {
+    if (activeGridPointers.has(event.pointerId)) activeGridPointers.delete(event.pointerId);
+
+    if (isPinching) {
+        if (activeGridPointers.size === 0) {
+            isPinching = false;
+            activeGridPointerId = null;
+            isTouchEditing = false;
+            clearGridTouchHold();
+        }
+        return;
+    }
+
+    if (activeGridPointerId !== event.pointerId) return;
+    clearGridTouchHold();
+    const endX = Number.isFinite(event.clientX) ? event.clientX : lastTouchX;
+    const endY = Number.isFinite(event.clientY) ? event.clientY : lastTouchY;
+    if (!cancelled && !isTouchEditing) startTouchEdit();
+    if (isTouchEditing) onMouseUp(makeTouchSynthEvent(endX, endY, event.pointerId));
+    activeGridPointerId = null;
+    isTouchEditing = false;
+}
+
+function moveGridTouchPointer(event) {
+    const point = activeGridPointers.get(event.pointerId);
+    if (!point) return;
+    point.x = event.clientX;
+    point.y = event.clientY;
+
+    if (isPinching && activeGridPointers.size >= 2) {
+        event.preventDefault();
+        const info = getPinchInfo(Array.from(activeGridPointers.values()).slice(0, 2));
+        const deltaX = info.centerX - lastPinchCenter.centerX;
+        const deltaY = info.centerY - lastPinchCenter.centerY;
+        STATE.targetScrollTick = Math.max(0, STATE.targetScrollTick - deltaX / STATE.targetZoomX);
+        STATE.targetScrollPitch = Math.min(127, Math.max(10, STATE.targetScrollPitch + deltaY / STATE.targetZoomY));
+
+        const rect = canvasGrid.getBoundingClientRect();
+        const canvasX = info.centerX - rect.left;
+        const canvasY = info.centerY - rect.top;
+
+        if (lastPinchDistanceX > 15 && info.distX > 15) {
+            const scaleX = info.distX / lastPinchDistanceX;
+            const oldZoomX = STATE.targetZoomX;
+            STATE.targetZoomX = Math.max(0.05, Math.min(10, STATE.targetZoomX * scaleX));
+            STATE.targetScrollTick += (canvasX / oldZoomX) - (canvasX / STATE.targetZoomX);
+        }
+        if (lastPinchDistanceY > 15 && info.distY > 15) {
+            const scaleY = info.distY / lastPinchDistanceY;
+            const oldZoomY = STATE.targetZoomY;
+            STATE.targetZoomY = Math.max(5, Math.min(50, STATE.targetZoomY * scaleY));
+            STATE.targetScrollPitch -= (canvasY / oldZoomY) - (canvasY / STATE.targetZoomY);
+        }
+
+        lastPinchDistanceX = info.distX;
+        lastPinchDistanceY = info.distY;
+        lastPinchCenter = info;
+        startLerpAnimation();
+        return;
+    }
+
+    if (event.pointerId !== activeGridPointerId) return;
+    const dx = Math.abs(event.clientX - lastTouchX);
+    const dy = Math.abs(event.clientY - lastTouchY);
+    if (!isTouchEditing && (dx > 10 || dy > 10)) {
+        clearGridTouchHold();
+        startTouchEdit();
+    }
+    if (isTouchEditing) {
+        event.preventDefault();
+        lastTouchX = event.clientX;
+        lastTouchY = event.clientY;
+        onMouseMove(makeTouchSynthEvent(lastTouchX, lastTouchY, event.pointerId));
+    }
+}
+
+function getPinchInfo(points) {
+    const dx = Math.abs(points[0].x - points[1].x);
+    const dy = Math.abs(points[0].y - points[1].y);
+    const distX = Math.max(10, dx);
+    const distY = Math.max(10, dy);
+    const centerX = (points[0].x + points[1].x) / 2;
+    const centerY = (points[0].y + points[1].y) / 2;
+    return { distX, distY, centerX, centerY };
+}
+
+function startTouchEdit() {
+    if (isTouchEditing || activeGridPointerId === null) return;
+    isTouchEditing = true;
+    onMouseDown(makeTouchSynthEvent(lastTouchX, lastTouchY));
+}
+
+function onTimelinePointerDown(event) {
+    if (event.button === 1) {
+        event.preventDefault();
+        timelinePointerId = event.pointerId;
+        timelineLoopSnapshot = { start: STATE.loopStart, end: STATE.loopEnd };
+        canvasTimeline.setPointerCapture?.(event.pointerId);
+        handleTimelineMiddleDown(event.clientX);
+        return;
+    }
+    if (event.button !== 0) return;
+
+    event.preventDefault();
+    timelinePointerId = event.pointerId;
+    timelineLoopSnapshot = { start: STATE.loopStart, end: STATE.loopEnd };
+    canvasTimeline.setPointerCapture?.(event.pointerId);
+    handleTimelinePointerDown(event.clientX, event.clientY, event.pointerType === 'touch');
+
+    if (event.pointerType === 'touch') {
+        timelineTouchStartX = event.clientX;
+        timelineTouchStartY = event.clientY;
+        clearTimelineTouchTimer();
+        timelineTouchTimer = setTimeout(() => {
+            if (timelinePointerId !== event.pointerId) return;
+            isTimelineDragging = false;
+            const rect = canvasTimeline.getBoundingClientRect();
+            const rawTick = xToTick(timelineTouchStartX - rect.left);
+            const distStart = Math.abs(rawTick - STATE.loopStart);
+            const distEnd = Math.abs(rawTick - STATE.loopEnd);
+            if (distStart <= distEnd) isLoopDraggingStart = true;
+            else isLoopDraggingEnd = true;
+            applyLoopDrag(timelineTouchStartX);
+        }, 400);
+    }
+}
+
+function moveTimelinePointer(event) {
+    if (timelineTouchTimer) {
+        const dx = Math.abs(event.clientX - timelineTouchStartX);
+        const dy = Math.abs(event.clientY - timelineTouchStartY);
+        if (dx > 10 || dy > 10) clearTimelineTouchTimer();
+    }
+    if (isTimelineDragging || isLoopDraggingStart || isLoopDraggingEnd) {
+        if (event.pointerType === 'touch') event.preventDefault();
+        onMouseMove({ clientX: event.clientX, clientY: event.clientY, button: event.button, pointerType: event.pointerType });
+    }
+}
+
+function clearTimelineTouchTimer() {
+    if (timelineTouchTimer) clearTimeout(timelineTouchTimer);
+    timelineTouchTimer = null;
+}
+
+function finishTimelinePointer(event, cancelled = false) {
+    if (timelinePointerId !== event.pointerId) return;
+    clearTimelineTouchTimer();
+    if (cancelled) {
+        isTimelineDragging = false;
+        isLoopDraggingStart = false;
+        isLoopDraggingEnd = false;
+        isMiddleDragging = false;
+        if (timelineLoopSnapshot) {
+            STATE.loopStart = timelineLoopSnapshot.start;
+            STATE.loopEnd = timelineLoopSnapshot.end;
+            renderAll();
+        }
+        document.body.style.cursor = 'default';
+    } else {
+        onMouseUp({ clientX: event.clientX, clientY: event.clientY, button: event.button, pointerType: event.pointerType });
+    }
+    timelinePointerId = null;
+    timelineLoopSnapshot = null;
 }
 
 function handleTimelineMiddleDown(clientX) {
@@ -215,140 +396,6 @@ function updatePlayheadFromMouse(clientX) {
     }
     
     renderAll();
-}
-
-function getPinchInfo(touches) {
-    const dx = Math.abs(touches[0].clientX - touches[1].clientX);
-    const dy = Math.abs(touches[0].clientY - touches[1].clientY);
-    const distX = Math.max(10, dx);
-    const distY = Math.max(10, dy);
-    const centerX = (touches[0].clientX + touches[1].clientX) / 2;
-    const centerY = (touches[0].clientY + touches[1].clientY) / 2;
-    return { distX, distY, centerX, centerY };
-}
-
-function startTouchEdit() {
-    isTouchEditing = true;
-    const synthEvent = { clientX: lastTouchX, clientY: lastTouchY, button: 0, ctrlKey: false, shiftKey: false, altKey: false };
-    onMouseDown(synthEvent);
-}
-
-function onTouchStart(e) {
-    if (touchHoldTimer) {
-        clearTimeout(touchHoldTimer);
-        touchHoldTimer = null;
-    }
-
-    if (e.touches.length === 2) {
-        e.preventDefault(); 
-        isPinching = true;
-        
-        if (isTouchEditing) {
-            const synthEvent = { clientX: lastTouchX, clientY: lastTouchY, button: 0, ctrlKey: false, shiftKey: false, altKey: false };
-            onMouseUp(synthEvent);
-        }
-        
-        activeTouchId = null;
-        isTouchEditing = false;
-        
-        resetEditState();
-        STATE.selectionBox.active = false;
-        
-        const info = getPinchInfo(e.touches);
-        lastPinchDistanceX = info.distX;
-        lastPinchDistanceY = info.distY;
-        lastPinchCenter = info;
-    } else if (e.touches.length === 1) {
-        isPinching = false;
-        activeTouchId = e.changedTouches[0].identifier;
-        lastTouchX = e.changedTouches[0].clientX;
-        lastTouchY = e.changedTouches[0].clientY;
-        isTouchEditing = false;
-        
-        touchHoldTimer = setTimeout(() => {
-            if (activeTouchId !== null && !isPinching) {
-                startTouchEdit();
-            }
-        }, 80);
-    }
-}
-
-function onTouchMove(e) {
-    if (isPinching && e.touches.length === 2) {
-        e.preventDefault();
-        const info = getPinchInfo(e.touches);
-
-        const deltaX = info.centerX - lastPinchCenter.centerX;
-        const deltaY = info.centerY - lastPinchCenter.centerY;
-        STATE.targetScrollTick = Math.max(0, STATE.targetScrollTick - deltaX / STATE.targetZoomX);
-        STATE.targetScrollPitch = Math.min(127, Math.max(10, STATE.targetScrollPitch + deltaY / STATE.targetZoomY));
-
-        const rect = canvasGrid.getBoundingClientRect();
-        const canvasX = info.centerX - rect.left;
-        const canvasY = info.centerY - rect.top;
-
-        if (lastPinchDistanceX > 15 && info.distX > 15) {
-            const scaleX = info.distX / lastPinchDistanceX;
-            const oldZoomX = STATE.targetZoomX;
-            STATE.targetZoomX = Math.max(0.05, Math.min(10, STATE.targetZoomX * scaleX));
-            STATE.targetScrollTick += (canvasX / oldZoomX) - (canvasX / STATE.targetZoomX);
-        }
-
-        if (lastPinchDistanceY > 15 && info.distY > 15) {
-            const scaleY = info.distY / lastPinchDistanceY;
-            const oldZoomY = STATE.targetZoomY;
-            STATE.targetZoomY = Math.max(5, Math.min(50, STATE.targetZoomY * scaleY));
-            STATE.targetScrollPitch -= (canvasY / oldZoomY) - (canvasY / STATE.targetZoomY);
-        }
-
-        lastPinchDistanceX = info.distX;
-        lastPinchDistanceY = info.distY;
-        lastPinchCenter = info;
-
-        startLerpAnimation();
-    } else if (e.touches.length === 1 && activeTouchId !== null) {
-        const touch = Array.from(e.changedTouches).find(t => t.identifier === activeTouchId);
-        if (touch) {
-            const dx = Math.abs(touch.clientX - lastTouchX);
-            const dy = Math.abs(touch.clientY - lastTouchY);
-
-            if (!isTouchEditing && (dx > 10 || dy > 10)) {
-                if (touchHoldTimer) clearTimeout(touchHoldTimer);
-                startTouchEdit();
-            }
-
-            if (isTouchEditing) {
-                e.preventDefault(); 
-                lastTouchX = touch.clientX;
-                lastTouchY = touch.clientY;
-                const synthEvent = { clientX: lastTouchX, clientY: lastTouchY, button: 0, ctrlKey: false, shiftKey: false, altKey: false };
-                onMouseMove(synthEvent);
-            }
-        }
-    }
-}
-
-function onTouchEnd(e) {
-    if (touchHoldTimer) {
-        clearTimeout(touchHoldTimer);
-        touchHoldTimer = null;
-    }
-
-    if (isPinching && e.touches.length < 2) {
-        isPinching = false;
-    }
-    
-    const touch = Array.from(e.changedTouches).find(t => t.identifier === activeTouchId);
-    if (touch) {
-        if (!isTouchEditing) {
-            startTouchEdit();
-        }
-        
-        activeTouchId = null;
-        isTouchEditing = false;
-        const synthEvent = { clientX: lastTouchX, clientY: lastTouchY, button: 0, ctrlKey: false, shiftKey: false, altKey: false };
-        onMouseUp(synthEvent);
-    }
 }
 
 function onMouseDown(e) {
@@ -521,19 +568,23 @@ function onWheel(e) {
 }
 
 function onKeyDown(e) {
-    // Modal/workspace controls own their keyboard interaction; do not trigger editor shortcuts behind them.
-    if (e.target?.closest?.('#workspace-modal.show')) return;
-    if (['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(e.target?.tagName) || e.target?.isContentEditable) return;
-
+    // Space must be consumed even while a toolbar button has focus. During REC,
+    // transport stop/start is intentionally ignored.
     if (e.code === 'Space') {
-        e.preventDefault(); 
-        togglePlayback();
+        e.preventDefault();
+        if (!STATE.isRecording && !STATE.isCountingIn) togglePlayback();
         return;
     }
+
+    // Modal/workspace controls own their keyboard interaction; do not trigger editor shortcuts behind them.
+    if (e.target?.closest?.('#workspace-modal.show')) return;
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName) || e.target?.isContentEditable) return;
+    if (STATE.isCountingIn) return;
 
     // Undo / Redo のキーボードショートカット処理
     if (e.ctrlKey && e.key.toLowerCase() === 'z') {
         e.preventDefault();
+        if (STATE.isRecording) return;
         if (e.shiftKey) {
             const msg = performRedo();
             if (msg) showToast(msg);
@@ -549,14 +600,19 @@ function onKeyDown(e) {
         return; 
     }
 
-    if (e.key === '1') setTool('draw');
-    if (e.key === '2') setTool('select');
-    if (e.key === '3') setTool('mute');
-    if (e.key === '4') setTool('delete');
-
-    if (e.key.toLowerCase() === 'l') {
-        const btnLoop = document.getElementById('btn-loop');
-        if (btnLoop) btnLoop.click();
+    // Tool and loop shortcuts now require Shift so the unmodified number/letter
+    // keys remain available to the QWERTY performance keyboard.
+    if (e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.code === 'Digit1') { e.preventDefault(); setTool('draw'); return; }
+        if (e.code === 'Digit2') { e.preventDefault(); setTool('select'); return; }
+        if (e.code === 'Digit3') { e.preventDefault(); setTool('mute'); return; }
+        if (e.code === 'Digit4') { e.preventDefault(); setTool('delete'); return; }
+        if (e.code === 'KeyL') {
+            e.preventDefault();
+            const btnLoop = document.getElementById('btn-loop');
+            if (btnLoop && !STATE.isRecording && !STATE.isCountingIn) btnLoop.click();
+            return;
+        }
     }
 
     if (isEditingLocked()) return; 

@@ -1,17 +1,25 @@
 import { STATE, getTrackMidiChannel, getChannelAutomationEvents, getAutomationValueAtTick, getPitchBendValueAtTick, getChannelPitchBendRange } from './state.js';
+import { getSwingNoteTiming } from './timing.js';
+import { getPreferences } from './preferences.js';
 
 export let audioCtx = null;
 let masterGain = null; 
-let limiterNode = null; 
+let limiterNode = null;
+let metronomeGain = null;
+let metronomeLimiterNode = null; 
 
 let previewSource = null;
 let previewGain = null;
 let currentPreviewPitch = -1;
 
-const scheduledNoteIds = new Set(); 
+const scheduledNoteIds = new Set();
+const scheduledMetronomeTicks = new Set();
+const metronomeNodes = new Set();
+const transportMetronomeNodes = new Set();
 let activeNodes =[]; 
 let scheduledNodes = [];
 let previewState = { pitch: -1, color: null, trackId: null, isPlaying: false };
+const keyboardVoices = new Map();
 
 // HTMLMediaElement によるネイティブ・タイムストレッチ再生ノード
 let refAudioElement = null;
@@ -38,8 +46,22 @@ export function initAudio() {
 
         masterGain.connect(limiterNode);
         limiterNode.connect(audioCtx.destination);
-        
+
+        // Keep click level completely independent from the instrument/master fader.
+        // A dedicated limiter prevents boosted clicks from clipping without allowing
+        // loud synth voices to modulate the metronome through a shared compressor.
+        metronomeGain = audioCtx.createGain();
+        metronomeLimiterNode = audioCtx.createDynamicsCompressor();
+        metronomeLimiterNode.threshold.value = -3.0;
+        metronomeLimiterNode.knee.value = 0.0;
+        metronomeLimiterNode.ratio.value = 20.0;
+        metronomeLimiterNode.attack.value = 0.003;
+        metronomeLimiterNode.release.value = 0.045;
+        metronomeGain.connect(metronomeLimiterNode);
+        metronomeLimiterNode.connect(audioCtx.destination);
+
         updateMasterVolume();
+        updateMetronomeVolume();
 
         pulse25Wave = createPulseWave(0.25);
         pulse12Wave = createPulseWave(0.125);
@@ -80,6 +102,37 @@ export function updateMasterVolume() {
     }
 }
 
+export function updateMetronomeVolume() {
+    if (!metronomeGain || !audioCtx) return;
+    const raw = Number(getPreferences().metronomeVolume ?? 50);
+    const normalized = Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 50));
+    // 50% is the boosted reference level; 100% provides up to 2x that level.
+    metronomeGain.gain.setTargetAtTime(normalized / 50, audioCtx.currentTime, 0.015);
+}
+
+function fadeAndStopMetronomeNodes(nodes) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime;
+    Array.from(nodes).forEach(node => {
+        try {
+            node.gain.gain.cancelScheduledValues(now);
+            node.gain.gain.setValueAtTime(Math.max(0.0001, node.gain.gain.value), now);
+            node.gain.gain.linearRampToValueAtTime(0.0001, now + 0.008);
+            node.oscillator.stop(now + 0.01);
+        } catch (error) {}
+        nodes.delete(node);
+        metronomeNodes.delete(node);
+    });
+}
+
+/** Stop only transport clicks. Count-in clicks remain independent. */
+export function syncMetronomePlaybackEnabled(enabled) {
+    if (!enabled) {
+        fadeAndStopMetronomeNodes(transportMetronomeNodes);
+        scheduledMetronomeTicks.clear();
+    }
+}
+
 function pitchToFreq(pitch) {
     return 440 * Math.pow(2, (pitch - 69) / 12);
 }
@@ -99,6 +152,9 @@ export function isTrackAudible(track) {
 
 export function stopTrackSounds(trackId) {
     if (!audioCtx) return;
+    for (const [keyCode, voice] of Array.from(keyboardVoices.entries())) {
+        if (voice.trackId === trackId) stopKeyboardVoice(keyCode, true);
+    }
     const t = audioCtx.currentTime;
     
     activeNodes = activeNodes.filter(nodeObj => {
@@ -285,14 +341,185 @@ export function stopPreview(immediate = false) {
     currentPreviewPitch = -1;
 }
 
+/** Start a polyphonic QWERTY keyboard audition voice, keyed by physical KeyboardEvent.code. */
+export function startKeyboardVoice(keyCode, pitch, trackId, velocityValue = 100) {
+    if (!keyCode || keyboardVoices.has(keyCode)) return false;
+    initAudio();
+    if (!audioCtx || !masterGain) return false;
+
+    const track = STATE.tracks.find(item => item.id === trackId);
+    if (!isTrackAudible(track)) return false;
+
+    let sourceNode;
+    const gain = audioCtx.createGain();
+    const trackTranspose = track.transpose || 0;
+    const actualPitch = Math.max(0, Math.min(127, pitch + STATE.globalTranspose + trackTranspose));
+    const isNoise = track.waveform === 'noise' && noiseBuffer;
+
+    if (isNoise) {
+        sourceNode = audioCtx.createBufferSource();
+        sourceNode.buffer = noiseBuffer;
+        sourceNode.loop = true;
+        sourceNode.playbackRate.value = Math.pow(2, (actualPitch - 60) / 12);
+    } else {
+        sourceNode = audioCtx.createOscillator();
+        if (track.waveform === 'pulse25' && pulse25Wave) sourceNode.setPeriodicWave(pulse25Wave);
+        else if (track.waveform === 'pulse12' && pulse12Wave) sourceNode.setPeriodicWave(pulse12Wave);
+        else sourceNode.type = track.waveform || 'sawtooth';
+        sourceNode.frequency.value = pitchToFreq(actualPitch);
+    }
+
+    const now = audioCtx.currentTime;
+    const velocity = Math.max(1, Math.min(127, Number(velocityValue) || 100)) / 127;
+    const trackVolume = Number(track.volume ?? 1);
+    const peak = Math.max(0, 0.3 * trackVolume * velocity);
+    const sustain = peak * Math.max(0.01, Number(track.sustain ?? 0.75));
+    const attack = Math.max(0.0001, Number(track.attack ?? 0.0001));
+    const decay = Math.max(0.001, Number(track.decay ?? 0.1));
+
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(peak, now + attack);
+    gain.gain.setTargetAtTime(sustain, now + attack, decay);
+
+    sourceNode.connect(gain);
+    gain.connect(masterGain);
+    sourceNode.start(now);
+
+    const voice = {
+        source: sourceNode,
+        gain,
+        pitch,
+        color: track.color,
+        trackId,
+        startTime: now,
+        release: Math.max(0.001, Number(track.release ?? 0.005)),
+        isNoise
+    };
+    keyboardVoices.set(keyCode, voice);
+    sourceNode.onended = () => {
+        if (keyboardVoices.get(keyCode) === voice) keyboardVoices.delete(keyCode);
+        try { gain.disconnect(); sourceNode.disconnect(); } catch (error) {}
+    };
+    return true;
+}
+
+/** Release one QWERTY voice using the active track's release envelope. */
+export function stopKeyboardVoice(keyCode, immediate = false) {
+    const voice = keyboardVoices.get(keyCode);
+    if (!voice || !audioCtx) return;
+    keyboardVoices.delete(keyCode);
+
+    const now = audioCtx.currentTime;
+    const endTime = now + (immediate ? 0.015 : voice.release);
+    try {
+        if (typeof voice.gain.gain.cancelAndHoldAtTime === 'function') {
+            voice.gain.gain.cancelAndHoldAtTime(now);
+        } else {
+            const currentValue = Math.max(0.0001, Number(voice.gain.gain.value) || 0.0001);
+            voice.gain.gain.cancelScheduledValues(now);
+            voice.gain.gain.setValueAtTime(currentValue, now);
+        }
+        if (immediate) {
+            voice.gain.gain.linearRampToValueAtTime(0, endTime);
+        } else {
+            voice.gain.gain.exponentialRampToValueAtTime(0.0001, endTime);
+        }
+        voice.source.stop(endTime + 0.005);
+    } catch (error) {
+        try { voice.source.stop(); } catch (stopError) {}
+    }
+}
+
+export function stopAllKeyboardVoices(immediate = true) {
+    for (const keyCode of Array.from(keyboardVoices.keys())) stopKeyboardVoice(keyCode, immediate);
+}
+
+function scheduleMetronomeClick(time, accented = false, ownerSet = metronomeNodes) {
+    if (!audioCtx || !metronomeGain) return null;
+    const oscillator = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(accented ? 1320 : 880, time);
+    gain.gain.setValueAtTime(0.0001, time);
+    // Roughly 3x the former peak amplitude at the default 50% setting.
+    // Accent-to-normal balance and the original click envelope are preserved.
+    gain.gain.exponentialRampToValueAtTime(accented ? 0.42 : 0.27, time + 0.002);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.045);
+    oscillator.connect(gain);
+    gain.connect(metronomeGain);
+    const node = { oscillator, gain, ownerSet };
+    ownerSet.add(node);
+    oscillator.onended = () => {
+        ownerSet.delete(node);
+        metronomeNodes.delete(node);
+        try { gain.disconnect(); oscillator.disconnect(); } catch (error) {}
+    };
+    metronomeNodes.add(node);
+    oscillator.start(time);
+    oscillator.stop(time + 0.05);
+    return node;
+}
+
+/** Schedule an independent four-beat count-in. The returned handle can cancel it. */
+export function scheduleCountIn(bpm, beats = 4) {
+    initAudio();
+    if (!audioCtx) return null;
+    const safeBpm = Math.max(20, Math.min(400, Number(bpm) || 120));
+    const beatSeconds = 60 / safeBpm;
+    const count = Math.max(1, Math.min(16, Math.round(Number(beats) || 4)));
+    const startTime = audioCtx.currentTime + 0.05;
+    const ownedNodes = new Set();
+    for (let beat = 0; beat < count; beat++) {
+        scheduleMetronomeClick(startTime + beat * beatSeconds, beat === 0, ownedNodes);
+    }
+    let cancelled = false;
+    return {
+        startTime,
+        endTime: startTime + count * beatSeconds,
+        cancel() {
+            if (cancelled) return;
+            cancelled = true;
+            const now = audioCtx?.currentTime ?? 0;
+            ownedNodes.forEach(node => {
+                try {
+                    node.gain.gain.cancelScheduledValues(now);
+                    node.gain.gain.setValueAtTime(Math.max(0.0001, node.gain.gain.value), now);
+                    node.gain.gain.linearRampToValueAtTime(0.0001, now + 0.008);
+                    node.oscillator.stop(now + 0.01);
+                } catch (error) {}
+            });
+            ownedNodes.clear();
+        }
+    };
+}
+
+function scheduleMetronome(currentTick, endTick, secondsPerTick) {
+    if (!audioCtx || !getPreferences().metronomeEnabled) return;
+    const ppq = Math.max(1, Number(STATE.ppq) || 96);
+    const barTicks = ppq * 4;
+    let firstTick = Math.ceil((currentTick - 1e-6) / ppq) * ppq;
+    const previousBeat = Math.floor(currentTick / ppq) * ppq;
+    if ((currentTick - previousBeat) * secondsPerTick <= 0.035) firstTick = previousBeat;
+
+    for (let tick = firstTick; tick <= endTick + 1e-6; tick += ppq) {
+        const key = Math.round(tick);
+        if (scheduledMetronomeTicks.has(key)) continue;
+        scheduledMetronomeTicks.add(key);
+        const time = Math.max(audioCtx.currentTime, audioCtx.currentTime + (tick - currentTick) * secondsPerTick);
+        scheduleMetronomeClick(time, Math.round(tick) % barTicks === 0, transportMetronomeNodes);
+    }
+}
+
 export function startScheduler() {
     scheduledNoteIds.clear();
     scheduledNodes = [];
+    scheduledMetronomeTicks.clear();
     stopAllSounds();
 }
 
 export function stopAllSounds() {
     if (!audioCtx) return;
+    // Live QWERTY audition voices are independent from transport playback.
     const t = audioCtx.currentTime;
     
     activeNodes.forEach(node => {
@@ -305,46 +532,62 @@ export function stopAllSounds() {
     });
     
     activeNodes =[];
+    metronomeNodes.forEach(node => {
+        try {
+            node.gain.gain.cancelScheduledValues(t);
+            node.gain.gain.setValueAtTime(Math.max(0.0001, node.gain.gain.value), t);
+            node.gain.gain.linearRampToValueAtTime(0.0001, t + 0.01);
+            node.oscillator.stop(t + 0.012);
+        } catch (error) {}
+    });
+    metronomeNodes.clear();
+    transportMetronomeNodes.clear();
+    scheduledMetronomeTicks.clear();
     scheduledNoteIds.clear();
     scheduledNodes = [];
 }
 
 export function scheduleNotes(currentTick, lookaheadTime, secondsPerTick) {
     if (!audioCtx) return;
-    
+
     const lookaheadTicks = lookaheadTime / secondsPerTick;
     const endTick = currentTick + lookaheadTicks;
-    
+    if (STATE.isPlaying) scheduleMetronome(currentTick, endTick, secondsPerTick);
+
     STATE.tracks.forEach(track => {
         if (!isTrackAudible(track)) return;
-        
+
         let notesToPlay = track.notes;
         if (track.linkedTo !== null) {
             const srcTrack = STATE.tracks.find(t => t.id === track.linkedTo);
             if (srcTrack) notesToPlay = srcTrack.notes;
         }
-        
+
         notesToPlay.forEach(note => {
             const compoundId = `${track.id}_${note.id}`;
-            const noteEndTick = note.tick + note.duration;
-            
-            if (noteEndTick > currentTick && note.tick < endTick && !note.muted && !scheduledNoteIds.has(compoundId)) {
-                let startTimeOffset = (note.tick - currentTick) * secondsPerTick;
+            const swingTiming = getSwingNoteTiming(note, track, STATE.ppq);
+            const noteStartTick = swingTiming.startTick;
+            const noteEndTick = swingTiming.endTick;
+
+            if (noteEndTick > currentTick && noteStartTick < endTick && !note.muted && !scheduledNoteIds.has(compoundId)) {
+                const startTimeOffset = (noteStartTick - currentTick) * secondsPerTick;
                 let actualStartTime = audioCtx.currentTime + startTimeOffset;
-                
                 let offsetIntoNote = 0;
-                
+
                 if (actualStartTime < audioCtx.currentTime) {
                     offsetIntoNote = audioCtx.currentTime - actualStartTime;
-                    actualStartTime = audioCtx.currentTime; 
+                    actualStartTime = audioCtx.currentTime;
                 }
-                
-                const totalDurationTime = note.duration * secondsPerTick;
+
+                const totalDurationTime = (noteEndTick - noteStartTick) * secondsPerTick;
                 const remainingDurationTime = totalDurationTime - offsetIntoNote;
-                
+
                 if (remainingDurationTime > 0) {
-                    const effectiveTick = note.tick + (offsetIntoNote / secondsPerTick);
-                    scheduleSingleNote(note, track, actualStartTime, remainingDurationTime, offsetIntoNote, compoundId, effectiveTick);
+                    const effectiveTick = noteStartTick + (offsetIntoNote / secondsPerTick);
+                    scheduleSingleNote(
+                        note, track, actualStartTime, remainingDurationTime,
+                        offsetIntoNote, compoundId, effectiveTick, noteEndTick
+                    );
                     scheduledNoteIds.add(compoundId);
                 }
             }
@@ -352,7 +595,7 @@ export function scheduleNotes(currentTick, lookaheadTime, secondsPerTick) {
     });
 }
 
-function scheduleSingleNote(note, track, startTime, durationTime, offsetIntoNote, compoundId, effectiveTick) {
+function scheduleSingleNote(note, track, startTime, durationTime, offsetIntoNote, compoundId, effectiveTick, scheduledNoteEndTick) {
     let sourceNode;
     const gain = audioCtx.createGain();
     const panner = audioCtx.createStereoPanner();
@@ -436,7 +679,7 @@ function scheduleSingleNote(note, track, startTime, durationTime, offsetIntoNote
     };
     applyBend(initialBend, startTime);
 
-    const noteEndTick = note.tick + note.duration;
+    const noteEndTick = scheduledNoteEndTick ?? (note.tick + note.duration);
     panEvents.forEach(event => {
         if (event.tick <= effectiveTick || event.tick > noteEndTick) return;
         const time = startTime + (event.tick - effectiveTick) * secondsPerTick;
@@ -555,6 +798,9 @@ export function getActiveNotes() {
     if (previewState.isPlaying && previewState.pitch !== -1) {
         active.push({ pitch: previewState.pitch, color: previewState.color, trackId: previewState.trackId, startTime: previewState.startTime ?? t, audioTime: t });
     }
+    keyboardVoices.forEach(voice => {
+        active.push({ pitch: voice.pitch, color: voice.color, trackId: voice.trackId, startTime: voice.startTime, audioTime: t });
+    });
 
     return active;
 }

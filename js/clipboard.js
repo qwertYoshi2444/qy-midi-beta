@@ -73,7 +73,7 @@ function copyControllerRange() {
         .map(event => ({
             relativeTick: event.tick - range.startTick,
             value: Number(event.value),
-            ...(type === 'pitchBend' ? { interpolation: event.interpolation === 'step' ? 'step' : 'linear' } : {})
+            ...(type === 'pitchBend' ? { interpolation: event.interpolation === 'linear' ? 'linear' : 'step' } : {})
         }));
     if (!events.length) return false;
     controllerClipboardData = { mode, type, items: events };
@@ -172,7 +172,7 @@ function pasteControllerRange() {
         id: STATE.nextAutomationEventId++,
         tick: baseTick + item.relativeTick,
         value: item.value,
-        ...(type === 'pitchBend' ? { interpolation: item.interpolation === 'step' ? 'step' : 'linear' } : {})
+        ...(type === 'pitchBend' ? { interpolation: item.interpolation === 'linear' ? 'linear' : 'step' } : {})
     }));
     const destinationTicks = new Set(newEvents.map(event => event.tick));
 

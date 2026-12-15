@@ -35,6 +35,8 @@ for (let i = 0; i < 8; i++) {
         panEvents: [],
         pitchBendEvents: [],
         pitchBendRange: 2,
+        pitchBendViewRange: 2,
+        pitchBendViewCenter: 0,
         trackType: 'melodic',
         volume: 1.0,
         transpose: 0,
@@ -43,6 +45,8 @@ for (let i = 0; i < 8; i++) {
         decay: 0.1,
         sustain: 0.75,
         release: 0.005,
+        swing: 0,
+        swingDivision: 16,
         isMuted: false,
         isSoloed: false,
         linkedTo: null
@@ -66,6 +70,9 @@ export const STATE = {
     targetScrollPitch: 84,
     playheadTick: 0,
     isPlaying: false,
+    isRecording: false, // Runtime-only keyboard recording state; never serialized.
+    isCountingIn: false, // Runtime-only pre-record count-in state; never serialized.
+    recordingPreviewNotes: [], // Held recording notes; renderer-only, never serialized.
     autoScroll: false, 
     
     loopActive: false,
@@ -77,6 +84,11 @@ export const STATE = {
     controllerMode: 'velocity',
     activeEditorSurface: 'canvas',
     controllerSelection: { active: false, startTick: 0, endTick: 0 },
+    pitchBendViewTrackId: null,
+    pitchBendViewRange: 2,
+    targetPitchBendViewRange: 2,
+    pitchBendViewCenter: 0,
+    targetPitchBendViewCenter: 0,
     snap: 24,
     lastDuration: 24,
     currentTool: 'draw',
@@ -135,6 +147,37 @@ export const STATE = {
     }
 };
 
+/** Keep the smooth Pitch Bend view synchronized with the active track's persisted display settings. */
+export function syncPitchBendViewState() {
+    const track = STATE.tracks.find(item => item.id === STATE.activeTrackId);
+    if (!track) return null;
+    const rawRange = Number(track.pitchBendViewRange ?? 2);
+    const range = Math.max(0.0625, Math.min(128, Number.isFinite(rawRange) && rawRange > 0 ? rawRange : 2));
+    const rawCenter = Number(track.pitchBendViewCenter ?? 0);
+    const center = Math.max(-128, Math.min(128, Number.isFinite(rawCenter) ? rawCenter : 0));
+
+    if (STATE.pitchBendViewTrackId !== track.id) {
+        track.pitchBendViewRange = range;
+        track.pitchBendViewCenter = center;
+        STATE.pitchBendViewTrackId = track.id;
+        STATE.pitchBendViewRange = STATE.targetPitchBendViewRange = range;
+        STATE.pitchBendViewCenter = STATE.targetPitchBendViewCenter = center;
+    } else {
+        // Undo/redo replaces track objects while retaining the same active ID.
+        // Detect that persisted display state has changed without interrupting
+        // an in-flight zoom/pan (whose target already matches the track).
+        if (Math.abs(range - STATE.targetPitchBendViewRange) > 1e-9) {
+            track.pitchBendViewRange = range;
+            STATE.pitchBendViewRange = STATE.targetPitchBendViewRange = range;
+        }
+        if (Math.abs(center - STATE.targetPitchBendViewCenter) > 1e-9) {
+            track.pitchBendViewCenter = center;
+            STATE.pitchBendViewCenter = STATE.targetPitchBendViewCenter = center;
+        }
+    }
+    return track;
+}
+
 /** Return the MIDI 1.0 channel currently assigned to a track.
  * CH10 (zero-based channel 9) is reserved for percussion tracks.
  * Melodic tracks are assigned in visible order and cycle after 15 tracks.
@@ -173,7 +216,7 @@ export function getChannelAutomationEvents(channel, type) {
             byTick.set(tick, {
                 ...event,
                 tick,
-                ...(type === 'pitchBend' ? { interpolation: event.interpolation === 'step' ? 'step' : 'linear' } : {}),
+                ...(type === 'pitchBend' ? { interpolation: event.interpolation === 'linear' ? 'linear' : 'step' } : {}),
                 trackId: track.id,
                 trackIndex,
                 eventIndex
@@ -195,7 +238,7 @@ export function getAutomationValueAtTick(channel, type, tick) {
 
 /** Evaluate Pitch Bend at an arbitrary tick. The interpolation mode stored on
  * each destination event controls the segment leading into that event.
- * Missing modes (legacy projects and imported MIDI) default to linear.
+ * Missing modes (legacy projects and imported MIDI) default to step.
  */
 export function getPitchBendValueAtTick(channel, tick) {
     const targetTick = Math.max(0, Number(tick) || 0);
@@ -225,7 +268,7 @@ export function getChannelPitchBendRange(channel) {
     let range = 2;
     STATE.tracks.forEach(track => {
         if (getTrackMidiChannel(track) === channel && Number.isFinite(Number(track.pitchBendRange))) {
-            range = Math.max(0, Math.min(24, Number(track.pitchBendRange)));
+            range = Math.max(0, Math.min(127.99, Number(track.pitchBendRange)));
         }
     });
     return range;
@@ -357,6 +400,8 @@ export function addTrack() {
         panEvents: [],
         pitchBendEvents: [],
         pitchBendRange: 2,
+        pitchBendViewRange: 2,
+        pitchBendViewCenter: 0,
         trackType: 'melodic',
         volume: 1.0,
         transpose: 0,
@@ -365,6 +410,8 @@ export function addTrack() {
         decay: 0.1,
         sustain: 0.75,
         release: 0.005,
+        swing: 0,
+        swingDivision: 16,
         isMuted: false,
         isSoloed: false,
         linkedTo: null
@@ -394,6 +441,8 @@ export function duplicateTracks(trackIds) {
             panEvents: (sourceTrack.panEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
             pitchBendEvents: (sourceTrack.pitchBendEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
             pitchBendRange: sourceTrack.pitchBendRange || 2,
+            pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
+            pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
             trackType: sourceTrack.trackType || 'melodic',
             volume: sourceTrack.volume,
             transpose: sourceTrack.transpose,
@@ -402,6 +451,8 @@ export function duplicateTracks(trackIds) {
             decay: sourceTrack.decay,
             sustain: sourceTrack.sustain,
             release: sourceTrack.release,
+            swing: Math.max(0, Math.min(100, Number(sourceTrack.swing) || 0)),
+            swingDivision: [4, 8, 16, 32, 64].includes(Number(sourceTrack.swingDivision)) ? Number(sourceTrack.swingDivision) : 16,
             isMuted: sourceTrack.isMuted,
             isSoloed: false,
             linkedTo: sourceTrack.linkedTo
@@ -448,6 +499,8 @@ export function createLinkedTracks(trackIds) {
             panEvents: [],
             pitchBendEvents: [],
             pitchBendRange: sourceTrack.pitchBendRange || 2,
+            pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
+            pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
             trackType: sourceTrack.trackType || 'melodic', 
             volume: sourceTrack.volume,
             transpose: sourceTrack.transpose,
@@ -456,6 +509,8 @@ export function createLinkedTracks(trackIds) {
             decay: sourceTrack.decay,
             sustain: sourceTrack.sustain,
             release: sourceTrack.release,
+            swing: Math.max(0, Math.min(100, Number(sourceTrack.swing) || 0)),
+            swingDivision: [4, 8, 16, 32, 64].includes(Number(sourceTrack.swingDivision)) ? Number(sourceTrack.swingDivision) : 16,
             isMuted: sourceTrack.isMuted,
             isSoloed: false,
             linkedTo: actualSourceId
@@ -564,6 +619,8 @@ export function separateHarmonies(trackIds) {
                 panEvents: (sourceTrack.panEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
                 pitchBendEvents: (sourceTrack.pitchBendEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
                 pitchBendRange: sourceTrack.pitchBendRange || 2,
+                pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
+                pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
                 trackType: sourceTrack.trackType || 'melodic',
                 volume: sourceTrack.volume,
                 transpose: sourceTrack.transpose,
@@ -572,6 +629,8 @@ export function separateHarmonies(trackIds) {
                 decay: sourceTrack.decay,
                 sustain: sourceTrack.sustain,
                 release: sourceTrack.release,
+                swing: Math.max(0, Math.min(100, Number(sourceTrack.swing) || 0)),
+                swingDivision: [4, 8, 16, 32, 64].includes(Number(sourceTrack.swingDivision)) ? Number(sourceTrack.swingDivision) : 16,
                 isMuted: sourceTrack.isMuted,
                 isSoloed: false,
                 linkedTo: null
@@ -667,6 +726,7 @@ export function loadParsedMIDI(parsedData, appendMode, overrideBpm, mismatchActi
     if (!appendMode) {
         STATE.tracks = []; 
         STATE.selectedTrackIds.clear();
+        STATE.pitchBendViewTrackId = null;
     }
 
     const idMap = new Map();
@@ -705,7 +765,10 @@ export function loadParsedMIDI(parsedData, appendMode, overrideBpm, mismatchActi
             notes: newNotes,
             panEvents: (parsedTrack._panEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
             pitchBendEvents: (parsedTrack._pitchBendEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
+            // MIDI sensitivity remains independent from the editor's display zoom.
             pitchBendRange: parsedTrack._pitchBendRange ?? 2,
+            pitchBendViewRange: 2,
+            pitchBendViewCenter: 0,
             trackType: parsedTrack._trackType || 'melodic',
             sourceMidiChannel: parsedTrack._sourceMidiChannel ?? null,
             volume: 1.0,
@@ -715,6 +778,8 @@ export function loadParsedMIDI(parsedData, appendMode, overrideBpm, mismatchActi
             decay: 0.1,
             sustain: 0.75,
             release: 0.005,
+            swing: 0,
+            swingDivision: 16,
             isMuted: false,
             isSoloed: false,
             linkedTo: null, 

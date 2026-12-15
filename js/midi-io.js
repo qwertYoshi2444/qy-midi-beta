@@ -1,4 +1,5 @@
 import { STATE, getTrackMidiChannel, getChannelAutomationEvents, getChannelPitchBendRange } from './state.js';
+import { getSwingNoteTiming } from './timing.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
 
@@ -37,7 +38,7 @@ function expandPitchBendEvents(events) {
     [...events].sort((a, b) => a.tick - b.tick).forEach(event => {
         const targetTick = Math.max(0, Math.round(Number(event.tick) || 0));
         const targetValue = clamp(event.value, 0, 16383);
-        if (event.interpolation === 'step') {
+        if (event.interpolation !== 'linear') {
             expanded.push({ tick: targetTick, value: targetValue, trackId: event.trackId });
         } else if (targetTick <= previousTick) {
             expanded.push({ tick: targetTick, value: targetValue, trackId: event.trackId });
@@ -122,7 +123,7 @@ export function exportToMIDI() {
         if (needsSetup) {
             setupWritten.add(channel);
             const bendRange = getChannelPitchBendRange(channel);
-            const range = clamp(Math.floor(bendRange), 0, 24);
+            const range = clamp(Math.floor(bendRange), 0, 127);
             const cents = clamp(Math.round((bendRange - range) * 100), 0, 99);
             // RPN 0,0: Pitch Bend Sensitivity. Default range is ±2 semitones.
             events.push(
@@ -141,8 +142,9 @@ export function exportToMIDI() {
         activeNotes.forEach(note => {
             const pitch = clamp(note.pitch + STATE.globalTranspose + trackTranspose, 0, 127);
             const velocity = clamp(note.velocity ?? 100, 1, 127);
-            events.push({ type: 'on', tick: Math.max(0, note.tick), pitch, velocity, priority: 2 });
-            events.push({ type: 'off', tick: Math.max(0, note.tick + note.duration), pitch, velocity: 0, priority: 1 });
+            const timing = getSwingNoteTiming(note, track, STATE.ppq);
+            events.push({ type: 'on', tick: Math.max(0, Math.round(timing.startTick)), pitch, velocity, priority: 2 });
+            events.push({ type: 'off', tick: Math.max(0, Math.round(timing.endTick)), pitch, velocity: 0, priority: 1 });
         });
         panEvents.forEach(event => events.push({
             type: 'cc', tick: Math.max(0, event.tick), controller: 10,
@@ -327,7 +329,7 @@ export function parseMIDI(arrayBuffer) {
                 } else if (controller === 100) {
                     ch.rpnLSB = value;
                 } else if (controller === 6 && ch.rpnMSB === 0 && ch.rpnLSB === 0) {
-                    ch.bendRangeSemitones = clamp(value, 0, 24);
+                    ch.bendRangeSemitones = clamp(value, 0, 127);
                     ch.pitchBendRange = ch.bendRangeSemitones + ch.bendRangeCents / 100;
                     ch.pitchBendRangeSet = true;
                 } else if (controller === 38 && ch.rpnMSB === 0 && ch.rpnLSB === 0) {
@@ -339,7 +341,7 @@ export function parseMIDI(arrayBuffer) {
                 const lsb = read8();
                 const msb = read8();
                 getChannel(channel).pitchBendEvents.push({
-                    tick: Math.round(tick * scale), value: (msb << 7) | lsb, interpolation: 'linear'
+                    tick: Math.round(tick * scale), value: (msb << 7) | lsb, interpolation: 'step'
                 });
             } else if (eventType === 0xA) {
                 read8(); read8();

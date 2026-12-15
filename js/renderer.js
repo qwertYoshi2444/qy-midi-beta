@@ -1,4 +1,4 @@
-import { STATE } from './state.js';
+import { STATE, syncPitchBendViewState } from './state.js';
 import { tickToX, xToTick, pitchToY, isBlackKey, getNoteName, getSelectionBoundingBox, getResizeHandleWidth } from './utils.js';
 import { getActiveNotes } from './audio-engine.js'; 
 import { offscreenCanvas, hasSpectrogramData, ANALYZER_CONFIG } from './audio-analyzer.js';
@@ -26,6 +26,7 @@ export function renderAll() {
     renderSpectrogram();
     renderGhostNotes();
     renderNotes();
+    renderRecordingPreviewNotes();
     renderDyingNotes();
     
     if (STATE.selectionBox.active) {
@@ -68,7 +69,24 @@ export function startLerpAnimation() {
 
 function animateLerp() {
     let needsUpdate = false;
-    const lerpFactor = 0.2; 
+    const lerpFactor = 0.2;
+    const pitchViewTrack = syncPitchBendViewState();
+    if (pitchViewTrack) {
+        const rangeDelta = STATE.targetPitchBendViewRange - STATE.pitchBendViewRange;
+        if (Math.abs(rangeDelta) > 0.0005) {
+            STATE.pitchBendViewRange += rangeDelta * lerpFactor;
+            needsUpdate = true;
+        } else {
+            STATE.pitchBendViewRange = STATE.targetPitchBendViewRange;
+        }
+        const centerDelta = STATE.targetPitchBendViewCenter - STATE.pitchBendViewCenter;
+        if (Math.abs(centerDelta) > 0.001) {
+            STATE.pitchBendViewCenter += centerDelta * lerpFactor;
+            needsUpdate = true;
+        } else {
+            STATE.pitchBendViewCenter = STATE.targetPitchBendViewCenter;
+        }
+    } 
 
     if (Math.abs(STATE.targetZoomX - STATE.zoomX) > 0.001) {
         STATE.zoomX += (STATE.targetZoomX - STATE.zoomX) * lerpFactor;
@@ -304,6 +322,31 @@ function renderNotes() {
             ctxGrid.font = `${fontSize}px sans-serif`;
             ctxGrid.fillText(getNoteName(note.pitch), x + 4, y + (h / 2) + (fontSize / 3));
         }
+    });
+}
+
+function renderRecordingPreviewNotes() {
+    if (!Array.isArray(STATE.recordingPreviewNotes) || !STATE.recordingPreviewNotes.length) return;
+    STATE.recordingPreviewNotes.forEach(preview => {
+        const track = STATE.tracks.find(item => item.id === preview.trackId);
+        if (!track) return;
+        const tick = Math.max(0, Number(preview.startTick) || 0);
+        const duration = Math.max(1, (Number(STATE.playheadTick) || tick) - tick);
+        const x = tickToX(tick);
+        const y = pitchToY(preview.pitch);
+        const w = Math.max(2, duration * STATE.zoomX);
+        const h = STATE.zoomY;
+        if (x + w < 0 || x > canvasGrid.width || y + h < 0 || y > canvasGrid.height) return;
+
+        ctxGrid.save();
+        ctxGrid.globalAlpha = 0.72;
+        ctxGrid.fillStyle = track.color;
+        ctxGrid.strokeStyle = '#ffffff';
+        ctxGrid.lineWidth = 1.5;
+        ctxGrid.setLineDash([4, 3]);
+        ctxGrid.fillRect(x, y + 2, w, Math.max(1, h - 4));
+        ctxGrid.strokeRect(x + 0.5, y + 2.5, Math.max(1, w - 1), Math.max(1, h - 5));
+        ctxGrid.restore();
     });
 }
 

@@ -1,29 +1,194 @@
 import { openWorkspace, setWorkspaceContent, navigateWorkspaceItem } from './workspace.js';
+import { renderMarkdown } from './markdown.js';
 
-const ARTICLES = [
-    { key:'getting-started', group:'Overview', label:'Getting Started', icon:'⌂', description:'A quick tour of the editor', title:'Getting Started', subtitle:'Project layout and the main editing workflow', body:`<p>QwertY MIDI Editor is organized around a piano roll, a track panel, and a controller lane. The top menu contains file operations and editing commands; the toolbar contains transport, editing tools, and project-wide controls.</p><div class="workspace-help-callout">The current project can be exported as a standard MIDI file. Use the native QYM project format to preserve editor-specific track and controller data.</div><h3>Typical workflow</h3><ul><li>Select a track in the track panel.</li><li>Create or edit notes in the piano roll.</li><li>Use the Controller Lane to edit Velocity, Pan, or Pitch Bend.</li><li>Use Play/Stop to audition the arrangement.</li><li>Save the project to preserve the complete editing state.</li></ul>` },
-    { key:'piano-roll', group:'Editing', label:'Piano Roll', icon:'▦', description:'Create, select and edit notes', title:'Piano Roll', subtitle:'Note placement, pitch and duration', body:`<h3>Creating notes</h3><p>Choose the Draw tool and click or drag in the piano roll to create notes. New notes use the configured default Velocity and note length. The Snap setting controls the grid resolution used by editing operations.</p><h3>Selecting and moving</h3><p>Use the Select tool to select notes. Drag selected notes to move them in time and pitch. Use multi-selection when editing a group of notes.</p><h3>Deleting and muting</h3><p>The Delete tool and the Delete key remove selected notes. The Mute tool toggles note mute state without removing the note.</p><h3>Zoom and navigation</h3><p>Use the horizontal and vertical scroll controls to navigate the arrangement. The mouse wheel and modifier-assisted wheel gestures provide additional navigation where supported.</p>` },
-    { key:'tracks', group:'Editing', label:'Tracks', icon:'▤', description:'Track selection, order and instrument settings', title:'Tracks', subtitle:'Manage tracks and their playback properties', body:`<h3>Track selection</h3><p>Select a track to make it active. Multi-select allows operations on several tracks. Track order is significant: melodic MIDI channels are assigned from the current visible order, skipping the reserved percussion channel.</p><h3>Track settings</h3><p>Track controls include name, color, volume, mute/solo state, transpose, waveform and ADSR parameters. Linked tracks share their source note data.</p><h3>Channel assignment</h3><div class="workspace-help-callout">CH10 is reserved for percussion. Melodic tracks use CH1–CH9 and CH11–CH16 in order. When there are more than 15 melodic tracks, channels are reused.</div>` },
-    { key:'controller', group:'Editing', label:'Controller Lane', icon:'⌁', description:'Velocity, Pan and Pitch Bend editing', title:'Controller Lane', subtitle:'Edit note dynamics and channel automation', body:`<h3>Velocity</h3><p>Velocity is stored per note. The vertical bar represents the value; the horizontal tail indicates the note duration. Drag a bar to change its Velocity.</p><h3>Pan / CC10</h3><p>Pan is a channel-wide MIDI Control Change. Click to add a point, drag to edit, and right-click a point to delete it. A Pan event affects every note sounding on that MIDI channel from that tick onward, not only the note that caused the event to be created.</p><h3>Pitch Bend</h3><p>Pitch Bend uses a 14-bit value from 0 to 16383, with 8192 as the center. It is channel-wide in standard MIDI 1.0. Sensitivity is configured by Pitch Bend Range.</p><h3>Resizing and visibility</h3><p>Use the header control to collapse or reopen the lane. Drag the divider above it to change its height. The lane's default height and startup visibility can be configured in Settings.</p>` },
-    { key:'midi', group:'Files & MIDI', label:'MIDI Import / Export', icon:'♫', description:'Load and export MIDI files', title:'MIDI Import / Export', subtitle:'Exchange standard MIDI data with other applications', body:`<h3>Import</h3><p>Use File → Load MIDI to open a Standard MIDI File. Depending on the import options, tracks can replace the current arrangement or be appended. Tempo can be taken from the MIDI file or retained from the current project.</p><h3>Export</h3><p>Use the File menu to export a standard MIDI file. The export preserves note Velocity and supported channel automation such as Pan and Pitch Bend. Editor-only instrument parameters and linked-track relationships require the native project format.</p><div class="workspace-help-callout">MIDI 1.0 Pan and Pitch Bend are channel-wide. Tracks sharing one MIDI channel therefore share these controller streams.</div>` },
-    { key:'shortcuts', group:'Reference', label:'Keyboard Shortcuts', icon:'⌨', description:'Available keyboard commands', title:'Keyboard Shortcuts', subtitle:'Commands currently implemented by the editor', body:`<h3>Transport</h3><p><span class="workspace-help-kbd">Space</span> Play / Stop &nbsp; <span class="workspace-help-kbd">L</span> Toggle Loop</p><h3>Tools</h3><p><span class="workspace-help-kbd">1</span> Draw &nbsp; <span class="workspace-help-kbd">2</span> Select &nbsp; <span class="workspace-help-kbd">3</span> Mute &nbsp; <span class="workspace-help-kbd">4</span> Delete</p><h3>Editing</h3><p><span class="workspace-help-kbd">Ctrl+C</span> Copy &nbsp; <span class="workspace-help-kbd">Ctrl+X</span> Cut &nbsp; <span class="workspace-help-kbd">Ctrl+V</span> Paste</p><p><span class="workspace-help-kbd">Ctrl+Z</span> Undo &nbsp; <span class="workspace-help-kbd">Ctrl+Shift+Z</span> Redo</p><p><span class="workspace-help-kbd">Ctrl+S</span> Save Project &nbsp; <span class="workspace-help-kbd">Ctrl+Shift+S</span> Save Project As</p><p><span class="workspace-help-kbd">Ctrl+A</span> Select All &nbsp; <span class="workspace-help-kbd">Del / Backspace</span> Delete Selected</p><p><span class="workspace-help-kbd">Ctrl+↑/↓</span> Transpose ±12 semitones &nbsp; <span class="workspace-help-kbd">Shift+↑/↓</span> Transpose ±1 semitone</p>` },
-    { key:'mobile', group:'Reference', label:'Mobile & Touch', icon:'▯', description:'Touch controls and compact editing panel', title:'Mobile & Touch', subtitle:'Using the editor on touch-enabled devices', body:`<h3>Floating editing tools</h3><p>The floating panel provides Copy, Cut, Paste, Delete and pitch-transposition actions. The small control outside the panel expands or collapses the secondary actions. Its position accounts for the device safe area.</p><h3>Controller lane</h3><p>Use the lane header to collapse or reopen the Controller Lane. Drag the divider to resize it. On touch devices, drag the divider with one finger.</p><h3>Track panel</h3><p>The track panel can be resized from its divider and collapsed with the toolbar button. On narrow screens, use horizontal scrolling in the toolbar to reach additional controls.</p>` }
-];
+const HELP_URL = new URL('../HELP.md', import.meta.url);
+let helpDocumentPromise = null;
 
-const GROUPS = ['Overview','Editing','Files & MIDI','Reference'].map(group => ({ label:group, items:ARTICLES.filter(article=>article.group===group).map(({key,label,icon,description,body})=>({key,label,icon,description,searchText:body})) }));
-
-function renderArticle(article) {
-    const currentIndex = ARTICLES.findIndex(item=>item.key===article.key);
-    const previous = ARTICLES[currentIndex-1];
-    const next = ARTICLES[currentIndex+1];
-    setWorkspaceContent(`<div class="workspace-content-inner workspace-help-article"><div style="color:#9ba5a8;font-size:10px;letter-spacing:.8px;text-transform:uppercase;margin-bottom:9px;">Documentation / ${article.group}</div><h2>${article.title}</h2><p style="margin:0 0 20px;color:#929da0;">${article.subtitle}</p>${article.body}<div class="workspace-help-toc">${previous ? `<button class="workspace-help-card" data-help-nav="${previous.key}">← ${previous.label}<small>Previous topic</small></button>` : '<div></div>'}${next ? `<button class="workspace-help-card" data-help-nav="${next.key}">${next.label} →<small>Next topic</small></button>` : '<div></div>'}</div></div>`);
-    document.querySelectorAll('[data-help-nav]').forEach(button=>button.addEventListener('click',()=>navigateWorkspaceItem(button.dataset.helpNav, { clearSearch:true, focusNavigation:true })));
+function makeKey(category, title, index) {
+    const normalized = `${category}-${title}`.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    return normalized || `help-topic-${index + 1}`;
 }
 
-export function openHelp() {
-    openWorkspace({ title:'Help Center', subtitle:'QwertY MIDI Editor · Documentation', groups:GROUPS, initialKey:'getting-started', onSelect:renderArticle, footerNote:'Documentation describes the current application build.', footerActions:[{label:'Done',primary:true,onClick:()=>document.getElementById('workspace-close')?.click()}] });
+function parseHelpDocument(markdown) {
+    const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+    const categories = [];
+    let currentCategory = null;
+    let currentArticle = null;
+    let fenced = null;
+
+    for (const line of lines) {
+        const fence = line.match(/^\s{0,3}(```+|~~~+)/);
+        if (fence) {
+            if (!fenced) fenced = fence[1][0];
+            else if (fence[1][0] === fenced) fenced = null;
+            if (currentArticle) currentArticle.lines.push(line);
+            continue;
+        }
+
+        if (!fenced) {
+            const categoryHeading = line.match(/^\s{0,3}#\s+(.+?)\s*#*\s*$/);
+            const articleHeading = line.match(/^\s{0,3}##\s+(.+?)\s*#*\s*$/);
+            if (categoryHeading) {
+                currentArticle = null;
+                currentCategory = { title: categoryHeading[1].trim(), articles: [] };
+                categories.push(currentCategory);
+                continue;
+            }
+            if (articleHeading) {
+                if (!currentCategory) throw new Error(`Article "${articleHeading[1]}" must be inside a # category.`);
+                currentArticle = {
+                    title: articleHeading[1].trim(),
+                    category: currentCategory.title,
+                    lines: []
+                };
+                currentCategory.articles.push(currentArticle);
+                continue;
+            }
+        }
+
+        if (currentArticle) currentArticle.lines.push(line);
+    }
+
+    let articleIndex = 0;
+    const articles = [];
+    const usedKeys = new Set();
+    categories.forEach(category => {
+        category.articles.forEach(article => {
+            articleIndex++;
+            let bodyLines = article.lines.slice();
+            let subtitle = '';
+            const firstContentIndex = bodyLines.findIndex(line => line.trim());
+            if (firstContentIndex >= 0) {
+                const subtitleMatch = bodyLines[firstContentIndex].trim().match(/^\*([^*]+)\*$/);
+                if (subtitleMatch) {
+                    subtitle = subtitleMatch[1].trim();
+                    bodyLines.splice(firstContentIndex, 1);
+                }
+            }
+            const bodyMarkdown = bodyLines.join('\n').trim();
+            let key = makeKey(category.title, article.title, articleIndex);
+            if (usedKeys.has(key)) key = `${key}-${articleIndex}`;
+            while (usedKeys.has(key)) key = `${key}-${articleIndex}`;
+            usedKeys.add(key);
+            const item = {
+                key,
+                title: article.title,
+                label: article.title,
+                category: category.title,
+                group: category.title,
+                subtitle,
+                bodyMarkdown,
+                searchText: `${article.title} ${category.title} ${subtitle} ${bodyMarkdown}`,
+                description: subtitle,
+                icon: '›'
+            };
+            article.key = key;
+            Object.assign(article, item);
+            article.bodyMarkdown = bodyMarkdown;
+            articles.push(article);
+        });
+        category.items = category.articles.map(article => ({
+            key: article.key,
+            label: article.title,
+            icon: '›',
+            description: article.subtitle,
+            searchText: article.searchText,
+            category: category.title,
+            title: article.title,
+            subtitle: article.subtitle,
+            bodyMarkdown: article.bodyMarkdown
+        }));
+        delete category.articles;
+        category.label = category.title;
+    });
+
+    if (!articles.length) throw new Error('HELP.md does not contain any ## articles.');
+    return { categories, articles };
+}
+
+async function loadHelpDocument() {
+    if (!helpDocumentPromise) {
+        helpDocumentPromise = fetch(HELP_URL, { cache: 'no-cache' })
+            .then(response => {
+                if (!response.ok) throw new Error(`HELP.md could not be loaded (${response.status}).`);
+                return response.text();
+            })
+            .then(parseHelpDocument)
+            .catch(error => {
+                helpDocumentPromise = null;
+                throw error;
+            });
+    }
+    return helpDocumentPromise;
+}
+
+function renderArticle(article, articles) {
+    const currentIndex = articles.findIndex(item => item.key === article.key);
+    const previous = articles[currentIndex - 1];
+    const next = articles[currentIndex + 1];
+    const body = renderMarkdown(article.bodyMarkdown, HELP_URL);
+    const subtitle = article.subtitle
+        ? `<p class="workspace-help-subtitle">${escapeHtml(article.subtitle)}</p>`
+        : '';
+
+    setWorkspaceContent(`
+        <div class="workspace-content-inner workspace-help-article">
+            <div class="workspace-help-category">${escapeHtml(article.category)}</div>
+            <h2>${escapeHtml(article.title)}</h2>
+            ${subtitle}
+            <div class="workspace-help-markdown">${body}</div>
+            <div class="workspace-help-toc">
+                ${previous ? `<button class="workspace-help-card" data-help-nav="${escapeHtml(previous.key)}">← ${escapeHtml(previous.title)}<small>Previous topic</small></button>` : '<div></div>'}
+                ${next ? `<button class="workspace-help-card" data-help-nav="${escapeHtml(next.key)}">${escapeHtml(next.title)} →<small>Next topic</small></button>` : '<div></div>'}
+            </div>
+        </div>
+    `);
+    document.querySelectorAll('[data-help-nav]').forEach(button => {
+        button.addEventListener('click', () => navigateWorkspaceItem(button.dataset.helpNav, { clearSearch: true, focusNavigation: true }));
+    });
+}
+
+function renderLoadError(error) {
+    openWorkspace({
+        title: 'Help Center',
+        subtitle: 'QwertY MIDI Editor · Documentation',
+        groups: [],
+        initialKey: null,
+        footerNote: 'Documentation could not be loaded.',
+        footerActions: [{ label: 'Done', primary: true, onClick: () => document.getElementById('workspace-close')?.click() }]
+    });
+    setWorkspaceContent(`<div class="workspace-content-inner workspace-help-article"><div class="workspace-help-category">Documentation</div><h2>Help could not be loaded</h2><p>${escapeHtml(error?.message || 'An unexpected error occurred.')}</p><p>Check that <code>HELP.md</code> is present in the application root and that it can be fetched by the browser.</p></div>`);
+}
+
+export async function openHelp() {
+    try {
+        const documentData = await loadHelpDocument();
+        const groups = documentData.categories.map(category => ({ label: category.title, items: category.items }));
+        const initialKey = documentData.articles[0]?.key;
+        openWorkspace({
+            title: 'Help Center',
+            subtitle: 'QwertY MIDI Editor · Documentation',
+            groups,
+            initialKey,
+            onSelect: article => renderArticle(article, documentData.articles),
+            footerNote: 'Documentation is generated from HELP.md.',
+            footerActions: [{ label: 'Done', primary: true, onClick: () => document.getElementById('workspace-close')?.click() }]
+        });
+    } catch (error) {
+        console.error('Help documentation could not be loaded.', error);
+        renderLoadError(error);
+    }
 }
 
 export function initHelp() {
-    document.getElementById('menu-help')?.addEventListener('click',event=>{event.preventDefault();openHelp();});
+    document.getElementById('menu-help')?.addEventListener('click', event => {
+        event.preventDefault();
+        openHelp();
+    });
+}
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character]);
 }

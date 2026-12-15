@@ -1,6 +1,6 @@
 import {
     STATE, saveHistory, getSelectedNotes, getTrackMidiChannel,
-    getChannelAutomationEvents, getAutomationValueAtTick, getChannelPitchBendRange, getMelodicTrackCount
+    getChannelAutomationEvents, getAutomationValueAtTick, getChannelPitchBendRange, getMelodicTrackCount, syncPitchBendViewState
 } from './state.js';
 import { xToTick, tickToX, snapTick } from './utils.js';
 import { renderAll, startLerpAnimation } from './renderer.js';
@@ -20,12 +20,55 @@ let interpolationMenu = null;
 let interpolationMenuTarget = null;
 let lastInterpolationClick = null;
 let controllerPanState = null;
+let velocityEditMode = 'individual';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value) || 0)));
 const currentTrack = () => STATE.tracks.find(track => track.id === STATE.activeTrackId);
 const modeField = mode => mode === 'pan' ? 'panEvents' : 'pitchBendEvents';
 const maxForMode = mode => (mode === 'pan' || mode === 'velocity') ? 127 : 16383;
 const centerForMode = mode => mode === 'pan' ? 64 : 8192;
+
+function getPitchBendViewRange(track = currentTrack(), target = false) {
+    if (!track) return 2;
+    syncPitchBendViewState();
+    if (track.id === STATE.activeTrackId) {
+        return target ? STATE.targetPitchBendViewRange : STATE.pitchBendViewRange;
+    }
+    const raw = Number(track.pitchBendViewRange ?? 2);
+    return Math.max(0.0625, Math.min(128, Number.isFinite(raw) && raw > 0 ? raw : 2));
+}
+
+function getPitchBendViewCenter(track = currentTrack(), target = false) {
+    if (!track) return 0;
+    syncPitchBendViewState();
+    if (track.id === STATE.activeTrackId) {
+        return target ? STATE.targetPitchBendViewCenter : STATE.pitchBendViewCenter;
+    }
+    const raw = Number(track.pitchBendViewCenter ?? 0);
+    return Math.max(-128, Math.min(128, Number.isFinite(raw) ? raw : 0));
+}
+
+function setPitchBendViewTarget(track, range, center) {
+    if (!track || track.id !== STATE.activeTrackId) return;
+    const safeRange = Math.max(0.0625, Math.min(128, Number(range) || 2));
+    const safeCenter = Math.max(-128, Math.min(128, Number(center) || 0));
+    track.pitchBendViewRange = safeRange;
+    track.pitchBendViewCenter = safeCenter;
+    STATE.targetPitchBendViewRange = safeRange;
+    STATE.targetPitchBendViewCenter = safeCenter;
+}
+
+function pitchBendRawToSemitones(value, track = currentTrack()) {
+    const midiRange = track ? getChannelPitchBendRange(getTrackMidiChannel(track)) : 2;
+    if (!(midiRange > 0)) return 0;
+    return ((Math.max(0, Math.min(16383, Number(value ?? 8192))) - 8192) / 8192) * midiRange;
+}
+
+function pitchBendSemitonesToRaw(semitones, track = currentTrack()) {
+    const midiRange = track ? getChannelPitchBendRange(getTrackMidiChannel(track)) : 2;
+    if (!(midiRange > 0)) return 8192;
+    return Math.max(0, Math.min(16383, Math.round(8192 + (Number(semitones) / midiRange) * 8192)));
+}
 
 function getLaneValue(y, mode) {
     const height = canvas.height;
@@ -35,10 +78,11 @@ function getLaneValue(y, mode) {
     const snap = Number(controllerSnapSelect ? controllerSnapSelect.value : controllerSnapDefaults[mode]);
     if (mode === 'pitchBend') {
         const track = currentTrack();
-        const range = track ? getChannelPitchBendRange(getTrackMidiChannel(track)) : 2;
-        const semitones = ((raw - 8192) / 8192) * range;
+        const viewRange = getPitchBendViewRange(track);
+        const viewCenter = getPitchBendViewCenter(track);
+        const semitones = viewCenter + (ratio * 2 - 1) * viewRange;
         const snapped = snap > 0 ? Math.round(semitones / snap) * snap : semitones;
-        return Math.max(0, Math.min(16383, Math.round(8192 + (snapped / Math.max(0.001, range)) * 8192)));
+        return pitchBendSemitonesToRaw(snapped, track);
     }
     if (mode === 'pan') {
         const signedPan = raw - 63.5;
@@ -56,6 +100,12 @@ function laneValueToY(value, mode) {
         const signedPan = Number(value) - 64; // CC10 center is displayed as 0.
         const halfRange = height / 2 - pad;
         return height / 2 - (signedPan / 64) * halfRange;
+    }
+    if (mode === 'pitchBend') {
+        const semitones = pitchBendRawToSemitones(value);
+        const viewRange = getPitchBendViewRange();
+        const viewCenter = getPitchBendViewCenter();
+        return height / 2 - ((semitones - viewCenter) / viewRange) * (height / 2 - pad);
     }
     return height - pad - (value / maxForMode(mode)) * (height - pad * 2);
 }
@@ -91,16 +141,16 @@ function getVelocityHit(x, y) {
         return { notes: selectedInInterval, preserveSelection: true, canEdit: true };
     }
 
-    // Priority 2: find the closest note using both onset time (X) and
-    // Velocity (Y). Compare the actual canvas coordinates so zoom and lane
-    // dimensions are reflected in the hit ranking.
+    // Outside selected-note sounding intervals, X distance is the primary
+    // ranking key. Y distance is consulted only when X distances are equal.
     const candidates = STATE.notes.map((note, index) => {
         const startX = tickToX(note.tick);
         const velocity = Number(note.velocity ?? 100);
         const noteY = laneValueToY(velocity, 'velocity');
         return {
             note,
-            distance: Math.hypot(startX - x, noteY - y),
+            dx: Math.abs(startX - x),
+            dy: Math.abs(noteY - y),
             index,
             tick: Number(note.tick),
             velocity
@@ -109,11 +159,12 @@ function getVelocityHit(x, y) {
 
     if (!candidates.length) return null;
     candidates.sort((a, b) => {
-        const distanceDelta = a.distance - b.distance;
-        if (Math.abs(distanceDelta) > 1e-6) return distanceDelta;
+        const xDelta = a.dx - b.dx;
+        if (Math.abs(xDelta) > 1e-6) return xDelta;
+        const yDelta = a.dy - b.dy;
+        if (Math.abs(yDelta) > 1e-6) return yDelta;
 
-        // Priority 3: if the plotted points coincide (same onset and
-        // velocity), choose the highest pitch in the chord.
+        // Exact coordinate ties in a chord retain the existing highest-pitch rule.
         if (a.tick === b.tick && a.velocity === b.velocity) {
             const pitchDelta = Number(b.note.pitch ?? 0) - Number(a.note.pitch ?? 0);
             if (pitchDelta) return pitchDelta;
@@ -122,6 +173,49 @@ function getVelocityHit(x, y) {
     });
 
     return { notes: [candidates[0].note], preserveSelection: false, canEdit: true };
+}
+
+function applyVelocityStroke(x1, y1, x2, y2) {
+    if (!canvas) return false;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const vertical = Math.abs(dx) < 0.5;
+    const tolerance = vertical ? 6 : 3;
+    let changed = false;
+
+    STATE.notes.forEach(note => {
+        const noteX = tickToX(note.tick);
+        let progress;
+        if (vertical) {
+            if (Math.abs(noteX - x2) > tolerance) return;
+            progress = 1;
+        } else {
+            progress = (noteX - x1) / dx;
+            const pixelTolerance = tolerance / Math.max(1, Math.abs(dx));
+            if (progress < -pixelTolerance || progress > 1 + pixelTolerance) return;
+            progress = Math.max(0, Math.min(1, progress));
+        }
+        const y = y1 + dy * progress;
+        const value = clamp((canvas.height - 8 - y) / (canvas.height - 16) * 127, 1, 127);
+        if (Number(note.velocity ?? 100) !== value) {
+            note.velocity = value;
+            changed = true;
+        }
+    });
+    return changed;
+}
+
+function restoreVelocityStrokeBaseline(drag) {
+    if (!drag?.originalVelocities) return;
+    drag.originalVelocities.forEach((velocity, note) => { note.velocity = velocity; });
+}
+
+function hasVelocityStrokeChanges(drag) {
+    if (!drag?.originalVelocities) return false;
+    for (const [note, velocity] of drag.originalVelocities) {
+        if (Number(note.velocity ?? 100) !== velocity) return true;
+    }
+    return false;
 }
 
 function getCanvasPoint(event, targetCanvas = canvas) {
@@ -153,7 +247,7 @@ function openInterpolationMenu(hit, clientX, clientY) {
 
     interpolationMenuTarget = { trackId: hit.trackId, eventId: hit.id };
     interpolationMenu.querySelectorAll('[data-interpolation]').forEach(button => {
-        const selected = (event.interpolation || 'linear') === button.dataset.interpolation;
+        const selected = (event.interpolation === 'linear' ? 'linear' : 'step') === button.dataset.interpolation;
         button.classList.toggle('selected', selected);
         button.setAttribute('aria-checked', String(selected));
     });
@@ -175,7 +269,7 @@ function applyInterpolationMode(mode) {
         return;
     }
     const nextMode = mode === 'step' ? 'step' : 'linear';
-    if ((event.interpolation || 'linear') !== nextMode) {
+    if ((event.interpolation === 'linear' ? 'linear' : 'step') !== nextMode) {
         event.interpolation = nextMode;
         saveHistory('Change Pitch Bend Interpolation');
         refreshActivePitchBends();
@@ -235,7 +329,8 @@ function onRangePointerDown(event) {
         anchorTick: tick,
         bypassSnap: !!event.altKey,
         startX: event.clientX,
-        startY: event.clientY
+        startY: event.clientY,
+        previousSelection: { ...STATE.controllerSelection }
     };
 
     if (isMiddle) {
@@ -286,6 +381,50 @@ function onRangePointerUp(event) {
     rangeInteraction = null;
 }
 
+function onRangePointerCancel(event) {
+    if (!rangeInteraction || rangeInteraction.pointerId !== event.pointerId) return;
+    clearRangeLongPress();
+    STATE.controllerSelection = rangeInteraction.previousSelection || { active: false, startTick: 0, endTick: 0 };
+    rangeInteraction = null;
+    renderAll();
+}
+
+function onControllerWheel(event) {
+    const track = currentTrack();
+    if (!event.ctrlKey && STATE.controllerMode !== 'pitchBend') return;
+    event.preventDefault();
+    STATE.activeEditorSurface = 'controller';
+
+    const { x, y } = getCanvasPoint(event);
+    if (event.ctrlKey) {
+        const targetTick = (x / Math.max(0.01, STATE.targetZoomX)) + STATE.targetScrollTick;
+        STATE.targetZoomX *= event.deltaY > 0 ? 0.8 : 1.25;
+        STATE.targetZoomX = Math.max(0.05, Math.min(10, STATE.targetZoomX));
+        STATE.targetScrollTick = Math.max(0, targetTick - (x / STATE.targetZoomX));
+        startLerpAnimation();
+        return;
+    }
+
+    if (!track) return;
+    syncPitchBendViewState();
+    const direction = event.deltaY > 0 ? 1 : -1;
+    const targetRange = getPitchBendViewRange(track, true);
+    const targetCenter = getPitchBendViewCenter(track, true);
+    const halfHeight = Math.max(1, canvas.height / 2 - 8);
+
+    if (event.altKey) {
+        const pointerRatio = (canvas.height / 2 - y) / halfHeight;
+        const anchoredSemitone = targetCenter + pointerRatio * targetRange;
+        const nextRange = Math.max(0.0625, Math.min(128, targetRange * (event.deltaY > 0 ? 0.9 : 1.1)));
+        const nextCenter = anchoredSemitone - pointerRatio * nextRange;
+        setPitchBendViewTarget(track, nextRange, nextCenter);
+    } else {
+        const nextCenter = targetCenter + direction * Math.max(0.1, targetRange * 0.12);
+        setPitchBendViewTarget(track, targetRange, nextCenter);
+    }
+    startLerpAnimation();
+}
+
 function onRangeWheel(event) {
     if (!event.ctrlKey) return;
     event.preventDefault();
@@ -311,7 +450,7 @@ function putAutomationEvent(track, mode, tick, value, preferredEvent = null) {
         ? STATE.tracks.find(t => t.id === preferredEvent.trackId) || track
         : track;
     if (!owner[field]) owner[field] = [];
-    owner[field].push({ id: STATE.nextAutomationEventId++, tick, value, ...(mode === 'pitchBend' ? { interpolation: 'linear' } : {}) });
+    owner[field].push({ id: STATE.nextAutomationEventId++, tick, value, ...(mode === 'pitchBend' ? { interpolation: 'step' } : {}) });
     owner[field].sort((a, b) => a.tick - b.tick);
 }
 
@@ -339,11 +478,21 @@ function updateAutomationEvent(eventId, trackId, mode, tick, value) {
 }
 
 function onPointerDown(event) {
+    if ((dragState && dragState.pointerId !== event.pointerId) || (controllerPanState && controllerPanState.pointerId !== event.pointerId)) return;
     if (event.button === 1) {
         event.preventDefault();
         hideInterpolationMenu();
         STATE.activeEditorSurface = 'controller';
-        controllerPanState = { pointerId: event.pointerId, lastX: event.clientX };
+        const track = currentTrack();
+        if (track) {
+            syncPitchBendViewState();
+            controllerPanState = {
+                kind: 'scroll', pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY,
+                trackId: track.id, startCenter: getPitchBendViewCenter(track, true), changed: false
+            };
+        } else {
+            controllerPanState = { kind: 'scroll', pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, changed: false };
+        }
         canvas?.setPointerCapture?.(event.pointerId);
         return;
     }
@@ -381,24 +530,34 @@ function onPointerDown(event) {
     }
 
     if (mode === 'velocity') {
-        const hit = getVelocityHit(x, y);
-        if (!hit) return;
-        if (!hit.preserveSelection) {
-            const targetSet = new Set(hit.notes);
-            STATE.notes.forEach(note => {
-                note.selected = targetSet.has(note) || (event.shiftKey && note.selected);
-            });
+        if (velocityEditMode === 'draw') {
+            dragState = {
+                kind: 'velocity-draw', pointerId: event.pointerId,
+                startX: x, startY: y, lastX: x, lastY: y, changed: false,
+                originalVelocities: new Map(STATE.notes.map(note => [note, Number(note.velocity ?? 100)]))
+            };
+            applyVelocityStroke(x, y, x, y);
+            dragState.changed = hasVelocityStrokeChanges(dragState);
+        } else {
+            const hit = getVelocityHit(x, y);
+            if (!hit) return;
+            if (!hit.preserveSelection) {
+                const targetSet = new Set(hit.notes);
+                STATE.notes.forEach(note => {
+                    note.selected = targetSet.has(note) || (event.shiftKey && note.selected);
+                });
+            }
+            dragState = { kind: 'velocity', notes: hit.notes, startY: y, changed: false, canEdit: hit.canEdit, pointerId: event.pointerId };
         }
-        dragState = { kind: 'velocity', notes: hit.notes, startY: y, changed: false, canEdit: hit.canEdit };
     } else {
         let hit = getAutomationHit(x, y, mode);
         if (hit) {
             setControllerHoverTarget(hit);
-            dragState = { kind: mode, eventId: hit.id, trackId: hit.trackId, startX: x, startY: y, changed: false };
+            dragState = { kind: mode, eventId: hit.id, trackId: hit.trackId, startX: x, startY: y, changed: false, pointerId: event.pointerId };
             if (mode === 'pitchBend') {
-                longPressStart = { x: event.clientX, y: event.clientY, hit };
+                longPressStart = { x: event.clientX, y: event.clientY, hit, pointerId: event.pointerId };
                 longPressTimer = setTimeout(() => {
-                    if (dragState && dragState.kind === 'pitchBend' && !dragState.changed) {
+                    if (dragState?.pointerId === event.pointerId && dragState.kind === 'pitchBend' && !dragState.changed) {
                         dragState = null;
                         openInterpolationMenu(hit, longPressStart?.x ?? event.clientX, longPressStart?.y ?? event.clientY);
                     }
@@ -413,7 +572,7 @@ function onPointerDown(event) {
             const created = (track[modeField(mode)] || []).find(item => item.tick === tick);
             if (created) {
                 setControllerHoverTarget({ id: created.id, trackId: track.id });
-                dragState = { kind: mode, eventId: created.id, trackId: track.id, startX: x, startY: y, changed: true };
+                dragState = { kind: mode, eventId: created.id, trackId: track.id, startX: x, startY: y, changed: true, pointerId: event.pointerId };
                 if (mode === 'pitchBend') refreshActivePitchBends();
             }
         }
@@ -427,13 +586,32 @@ function onPointerDown(event) {
 function onPointerMove(event) {
     if (controllerPanState && (controllerPanState.pointerId === undefined || event.pointerId === controllerPanState.pointerId)) {
         const dx = event.clientX - controllerPanState.lastX;
+        const dy = event.clientY - controllerPanState.lastY;
         controllerPanState.lastX = event.clientX;
+        controllerPanState.lastY = event.clientY;
         STATE.targetScrollTick = Math.max(0, STATE.targetScrollTick - dx / Math.max(0.01, STATE.targetZoomX));
+
+        if (STATE.controllerMode === 'pitchBend') {
+            const track = STATE.tracks.find(item => item.id === controllerPanState.trackId);
+            if (track) {
+                const rect = canvas.getBoundingClientRect();
+                const scaledDy = rect.height > 0 ? dy * (canvas.height / rect.height) : dy;
+                const halfHeight = Math.max(1, canvas.height / 2 - 8);
+                const currentTargetRange = getPitchBendViewRange(track, true);
+                const currentTargetCenter = getPitchBendViewCenter(track, true);
+                const nextCenter = currentTargetCenter + (scaledDy / halfHeight) * currentTargetRange;
+                if (Math.abs(nextCenter - currentTargetCenter) > 1e-7) {
+                    setPitchBendViewTarget(track, currentTargetRange, nextCenter);
+                    controllerPanState.changed = true;
+                }
+            }
+        }
         startLerpAnimation();
         return;
     }
+    if (dragState?.pointerId !== undefined && dragState.pointerId !== event.pointerId) return;
     const { x, y } = getCanvasPoint(event);
-    if (longPressTimer && longPressStart) {
+    if (longPressTimer && longPressStart && event.pointerId === longPressStart.pointerId) {
         const moved = Math.hypot(event.clientX - longPressStart.x, event.clientY - longPressStart.y);
         if (moved > 8) clearLongPressTimer();
     }
@@ -442,6 +620,26 @@ function onPointerMove(event) {
             const hit = getAutomationHit(x, y, STATE.controllerMode);
             if (setControllerHoverTarget(hit)) renderAll();
         }
+        return;
+    }
+
+    if (dragState.kind === 'velocity-draw') {
+        let changed = false;
+        if (event.shiftKey) {
+            // Rebuild the straight line from the stroke's original values so
+            // moving its endpoint never leaves stale values from an older line.
+            restoreVelocityStrokeBaseline(dragState);
+            applyVelocityStroke(dragState.startX, dragState.startY, x, y);
+            const nextChanged = hasVelocityStrokeChanges(dragState);
+            changed = nextChanged !== dragState.changed || nextChanged;
+            dragState.changed = nextChanged;
+        } else {
+            changed = applyVelocityStroke(dragState.lastX, dragState.lastY, x, y);
+            dragState.changed = dragState.changed || changed;
+        }
+        dragState.lastX = x;
+        dragState.lastY = y;
+        if (changed) renderAll();
         return;
     }
 
@@ -480,13 +678,17 @@ function onPointerMove(event) {
 
 function onPointerUp(event) {
     if (controllerPanState && (controllerPanState.pointerId === undefined || event?.pointerId === controllerPanState.pointerId)) {
+        const completedPan = controllerPanState;
         controllerPanState = null;
+        if (completedPan.changed && STATE.controllerMode === 'pitchBend') saveHistory('Move Pitch Bend View');
+        renderAll();
         return;
     }
+    if (dragState?.pointerId !== undefined && event?.pointerId !== dragState.pointerId) return;
     const completedDrag = dragState;
     clearLongPressTimer();
     if (completedDrag?.changed) {
-        const labels = { velocity: 'Edit Velocity', pan: 'Edit Pan', pitchBend: 'Edit Pitch Bend' };
+        const labels = { velocity: 'Edit Velocity', 'velocity-draw': 'Draw Velocity', pan: 'Edit Pan', pitchBend: 'Edit Pitch Bend' };
         saveHistory(labels[completedDrag.kind] || 'Edit Controller');
     }
     dragState = null;
@@ -516,15 +718,40 @@ function onPointerUp(event) {
     if (setControllerHoverTarget(hoverTarget)) renderAll();
 }
 
+function onPointerCancel(event) {
+    if (controllerPanState?.pointerId === event.pointerId) {
+        if (STATE.controllerMode === 'pitchBend') {
+            const track = STATE.tracks.find(item => item.id === controllerPanState.trackId);
+            if (track) setPitchBendViewTarget(track, getPitchBendViewRange(track), controllerPanState.startCenter);
+            startLerpAnimation();
+        }
+        controllerPanState = null;
+        renderAll();
+        return;
+    }
+    if (!dragState || (dragState.pointerId !== undefined && dragState.pointerId !== event.pointerId)) return;
+    const completedDrag = dragState;
+    clearLongPressTimer();
+    dragState = null;
+    if (completedDrag.changed) {
+        const labels = { velocity: 'Edit Velocity', 'velocity-draw': 'Draw Velocity', pan: 'Edit Pan', pitchBend: 'Edit Pitch Bend' };
+        saveHistory(labels[completedDrag.kind] || 'Edit Controller');
+    }
+    if (setControllerHoverTarget(null)) renderAll();
+    else renderAll();
+}
+
 export function initControllerEvents(controllerCanvas, selectionCanvas = null) {
     canvas = controllerCanvas;
     rangeCanvas = selectionCanvas;
     if (canvas && !canvas.dataset.controllerBound) {
         canvas.dataset.controllerBound = '1';
         canvas.addEventListener('pointerdown', onPointerDown);
+        canvas.addEventListener('wheel', onControllerWheel, { passive: false });
         canvas.addEventListener('pointermove', onPointerMove);
         canvas.addEventListener('pointerup', onPointerUp);
-        canvas.addEventListener('pointercancel', onPointerUp);
+        canvas.addEventListener('pointercancel', onPointerCancel);
+        canvas.addEventListener('lostpointercapture', onPointerCancel);
         canvas.addEventListener('dblclick', event => {
             if (STATE.controllerMode !== 'pitchBend') return;
             const { x, y } = getCanvasPoint(event);
@@ -544,7 +771,8 @@ export function initControllerEvents(controllerCanvas, selectionCanvas = null) {
         rangeCanvas.addEventListener('pointerdown', onRangePointerDown);
         rangeCanvas.addEventListener('pointermove', onRangePointerMove);
         rangeCanvas.addEventListener('pointerup', onRangePointerUp);
-        rangeCanvas.addEventListener('pointercancel', onRangePointerUp);
+        rangeCanvas.addEventListener('pointercancel', onRangePointerCancel);
+        rangeCanvas.addEventListener('lostpointercapture', onRangePointerCancel);
         rangeCanvas.addEventListener('wheel', onRangeWheel, { passive: false });
         rangeCanvas.addEventListener('contextmenu', event => event.preventDefault());
     }
@@ -642,8 +870,8 @@ function runRandomizer() {
 }
 
 let controllerModeSelect = null;
-let pitchBendRangeSelect = null;
-let pitchBendRangeWrap = null;
+let velocityEditModeSelect = null;
+let velocityEditModeWrap = null;
 let controllerSnapSelect = null;
 const controllerSnapDefaults = { velocity: 1, pan: 1, pitchBend: 0.1 };
 const controllerSnapValues = { velocity: [1, 5, 10, 32], pan: [1, 5, 10, 32], pitchBend: [0, 0.1, 1] };
@@ -656,16 +884,18 @@ export function refreshControllerUI() {
     if (controllerModeSelect && controllerModeSelect.value !== mode) controllerModeSelect.value = mode;
     if (controllerHelp) {
         controllerHelp.textContent = mode === 'velocity'
-            ? 'Velocity scale · Range bar: click to seek, middle-drag to select, Ctrl+wheel to zoom'
+            ? (velocityEditMode === 'draw'
+                ? 'Velocity Draw · drag to draw · hold Shift for a straight line'
+                : 'Velocity Individual · drag a stem to change its value')
             : mode === 'pan'
                 ? 'Pan scale · CC10 is channel-wide · Range bar: click to seek, middle-drag to select'
-                : 'Pitch Bend · double-click / hold a point for Linear or Step · Range bar: click to seek, middle-drag to select';
+                : 'Pitch Bend · Ctrl+wheel: horizontal zoom · Alt+wheel: vertical zoom · Wheel: vertical scroll · Middle-drag: pan';
     }
     if (controllerRandomizeButton) {
         controllerRandomizeButton.disabled = mode === 'pitchBend';
         controllerRandomizeButton.title = mode === 'pitchBend' ? 'Pitch Bend randomizer is not included' : 'Randomize selected notes';
     }
-    if (pitchBendRangeWrap) pitchBendRangeWrap.hidden = mode !== 'pitchBend';
+    if (velocityEditModeWrap) velocityEditModeWrap.hidden = mode !== 'velocity';
     if (controllerSnapSelect) {
         const options = controllerSnapValues[mode] || controllerSnapValues.velocity;
         const current = controllerSnapDefaults[mode];
@@ -679,32 +909,12 @@ export function refreshControllerUI() {
         controllerSnapSelect.setAttribute('aria-label', `${mode} vertical snap`);
     }
 
-    const track = currentTrack();
-    if (pitchBendRangeSelect) {
-        const range = track ? getChannelPitchBendRange(getTrackMidiChannel(track)) : 2;
-        const standardRanges = [1, 2, 12, 24];
-        if (!standardRanges.some(value => Math.abs(value - range) < 1e-9)) standardRanges.push(range);
-        standardRanges.sort((a, b) => a - b);
-        pitchBendRangeSelect.replaceChildren(...standardRanges.map(value => {
-            const option = document.createElement('option');
-            option.value = String(value);
-            option.textContent = `±${value} semitone${value === 1 ? '' : 's'}`;
-            return option;
-        }));
-        pitchBendRangeSelect.value = String(range);
-        pitchBendRangeSelect.disabled = !track || track.linkedTo !== null;
-        pitchBendRangeSelect.title = !track
-            ? 'No active track'
-            : track.linkedTo !== null
-                ? 'Pitch Bend range cannot be edited on a linked track'
-                : 'Pitch Bend range for this MIDI channel';
-    }
 }
 
 export function setupControllerUI() {
     controllerModeSelect = document.getElementById('controller-mode');
-    pitchBendRangeSelect = document.getElementById('pitch-bend-range');
-    pitchBendRangeWrap = document.getElementById('pitch-bend-range-wrap');
+    velocityEditModeSelect = document.getElementById('velocity-edit-mode');
+    velocityEditModeWrap = document.getElementById('velocity-edit-mode-wrap');
     controllerSnapSelect = document.getElementById('controller-value-snap');
     controllerRandomizeButton = document.getElementById('btn-controller-randomize');
     const modal = document.getElementById('controller-randomizer-modal');
@@ -746,60 +956,8 @@ export function setupControllerUI() {
         if (Number.isFinite(value)) controllerSnapDefaults[mode] = value;
     });
 
-    pitchBendRangeSelect?.addEventListener('change', event => {
-        const track = currentTrack();
-        if (!track || track.linkedTo !== null) {
-            refreshControllerUI();
-            return;
-        }
-
-        const channel = getTrackMidiChannel(track);
-        const oldRange = getChannelPitchBendRange(channel);
-        const nextRange = Math.max(0, Math.min(24, Number(event.target.value)));
-        if (!Number.isFinite(nextRange) || Math.abs(oldRange - nextRange) < 1e-9) {
-            refreshControllerUI();
-            return;
-        }
-
-        const channelOwners = STATE.tracks.filter(owner => getTrackMidiChannel(owner) === channel);
-        const channelEvents = channelOwners.flatMap(owner => owner.pitchBendEvents || []);
-
-        if (nextRange < oldRange) {
-            const maxExistingSemitones = channelEvents.reduce((maximum, bendEvent) => {
-                const raw = Math.max(0, Math.min(16383, Number(bendEvent.value ?? 8192)));
-                const semitones = oldRange > 0 ? Math.abs((raw - 8192) / 8192 * oldRange) : 0;
-                return Math.max(maximum, semitones);
-            }, 0);
-            const compressedMaxSemitones = oldRange > 0 ? maxExistingSemitones * (nextRange / oldRange) : 0;
-            const formatSemitones = value => `${value.toFixed(2).replace(/\.?0+$/, '')} semitones`;
-            const message = [
-                `Pitch Bend Range will be reduced from ±${oldRange} to ±${nextRange} semitones.`,
-                'Existing Pitch Bend values will remain unchanged, so their pitch deviation will be compressed.',
-                `Maximum deviation in the current events: ±${formatSemitones(maxExistingSemitones)} → ±${formatSemitones(compressedMaxSemitones)}.`,
-                '',
-                'Apply this change?'
-            ].join('\n');
-            if (!window.confirm(message)) {
-                refreshControllerUI();
-                return;
-            }
-        } else if (nextRange > oldRange) {
-            // Preserve the sounding pitch when increasing the range by scaling
-            // each raw 14-bit value toward center (8192).
-            const ratio = oldRange > 0 ? oldRange / nextRange : 0;
-            channelOwners.forEach(owner => {
-                (owner.pitchBendEvents || []).forEach(bendEvent => {
-                    const raw = Math.max(0, Math.min(16383, Number(bendEvent.value ?? 8192)));
-                    bendEvent.value = oldRange > 0
-                        ? Math.max(0, Math.min(16383, Math.round(8192 + (raw - 8192) * ratio)))
-                        : 8192;
-                });
-            });
-        }
-
-        channelOwners.forEach(owner => { owner.pitchBendRange = nextRange; });
-        refreshActivePitchBends();
-        saveHistory('Change Pitch Bend Range');
+    velocityEditModeSelect?.addEventListener('change', event => {
+        velocityEditMode = event.target.value === 'draw' ? 'draw' : 'individual';
         refreshControllerUI();
         renderAll();
     });

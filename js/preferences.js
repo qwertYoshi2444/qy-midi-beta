@@ -8,7 +8,10 @@ export const DEFAULT_PREFERENCES = Object.freeze({
     controllerLaneHeight: 126,
     controllerLaneOpen: true,
     mobilePanelExpanded: false,
-    playbackRate: 1
+    playbackRate: 1,
+    metronomeEnabled: false,
+    metronomeVolume: 50,
+    countInEnabled: false
 });
 
 let preferences = { ...DEFAULT_PREFERENCES };
@@ -34,6 +37,10 @@ function sanitizePreferences() {
     preferences.controllerLaneOpen = Boolean(preferences.controllerLaneOpen);
     preferences.mobilePanelExpanded = Boolean(preferences.mobilePanelExpanded);
     preferences.playbackRate = Math.max(0.25, Math.min(2, Number(preferences.playbackRate) || 1));
+    preferences.metronomeEnabled = Boolean(preferences.metronomeEnabled);
+    const metronomeVolume = Number(preferences.metronomeVolume ?? DEFAULT_PREFERENCES.metronomeVolume);
+    preferences.metronomeVolume = Math.max(0, Math.min(100, Math.round(Number.isFinite(metronomeVolume) ? metronomeVolume : DEFAULT_PREFERENCES.metronomeVolume)));
+    preferences.countInEnabled = Boolean(preferences.countInEnabled);
 }
 
 export function getPreferences() {

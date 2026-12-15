@@ -1,4 +1,4 @@
-import { STATE, getTrackMidiChannel, getChannelAutomationEvents, getChannelPitchBendRange } from './state.js';
+import { STATE, getTrackMidiChannel, getChannelAutomationEvents, getChannelPitchBendRange, syncPitchBendViewState } from './state.js';
 import { tickToX } from './utils.js';
 
 let canvas = null;
@@ -67,33 +67,50 @@ function panValueToY(value, height) {
     return height / 2 - (signedPan / 64) * (height / 2 - pad);
 }
 
+function getPitchBendViewRange() {
+    syncPitchBendViewState();
+    return Math.max(0.0625, Math.min(128, Number(STATE.pitchBendViewRange) || 2));
+}
+
+function getPitchBendViewCenter() {
+    syncPitchBendViewState();
+    return Math.max(-128, Math.min(128, Number(STATE.pitchBendViewCenter) || 0));
+}
+
+function pitchBendRawToSemitones(value) {
+    const channel = getTrackMidiChannel(STATE.activeTrackId);
+    const sensitivity = getChannelPitchBendRange(channel);
+    if (!(sensitivity > 0)) return 0;
+    return ((Math.max(0, Math.min(16383, Number(value ?? 8192))) - 8192) / 8192) * sensitivity;
+}
+
+function pitchBendSemitonesToY(semitones, height) {
+    const pad = 8;
+    const viewRange = getPitchBendViewRange();
+    return height / 2 - ((Number(semitones) - getPitchBendViewCenter()) / viewRange) * (height / 2 - pad);
+}
+
 function getValueGridTicks(mode, height) {
     if (mode === 'pitchBend') {
-        const channel = getTrackMidiChannel(STATE.activeTrackId);
-        const range = getChannelPitchBendRange(channel);
-        if (range <= 0) return [{ value: 8192, label: '0', major: true, center: true }];
-
+        const range = getPitchBendViewRange();
+        const center = getPitchBendViewCenter();
         const pxPerSemitone = (height - 16) / (2 * range);
-        const minSpacing = 12;
-        const requiredStep = Math.max(1, Math.ceil(minSpacing / Math.max(0.1, pxPerSemitone)));
-        const niceSteps = [1, 2, 3, 4, 6, 8, 12, 16, 24];
-        const step = niceSteps.find(candidate => candidate >= requiredStep) || 24;
+        const requiredStep = 24 / Math.max(0.1, pxPerSemitone);
+        const niceSteps = [0.5, 1, 2, 4, 8, 16, 32, 64, 128];
+        const step = niceSteps.find(candidate => candidate >= requiredStep) || 128;
+        const minValue = center - range;
+        const maxValue = center + range;
         const values = new Map();
-        for (let semitones = -range; semitones <= range + 1e-6; semitones += step) {
-            const rounded = Math.round(semitones * 100) / 100;
-            values.set(rounded, rounded === 0 ? '0' : `${rounded > 0 ? '+' : '−'}${Math.abs(rounded)}`);
+        const first = Math.ceil((minValue - 1e-8) / step) * step;
+        for (let value = first; value <= maxValue + 1e-6; value += step) {
+            const rounded = Math.round(value * 100) / 100;
+            const label = Math.abs(rounded) < 1e-8 ? '0' : `${rounded > 0 ? '+' : '−'}${Math.abs(rounded)}`;
+            values.set(rounded, label);
         }
-        values.set(0, '0');
-        values.set(-range, `${-range < 0 ? '−' : ''}${Math.abs(range)}`);
-        values.set(range, `+${range}`);
+        if (minValue <= 0 && maxValue >= 0) values.set(0, '0');
         return [...values.entries()]
-            .map(([semitones, label]) => ({
-                value: Math.max(0, Math.min(16383, 8192 + (semitones / range) * 8192)),
-                label,
-                major: true,
-                center: Math.abs(semitones) < 1e-8
-            }))
-            .sort((a, b) => a.value - b.value);
+            .map(([semitones, label]) => ({ semitones, label, major: true, center: Math.abs(semitones) < 1e-8 }))
+            .sort((a, b) => a.semitones - b.semitones);
     }
 
     const values = [];
@@ -112,14 +129,15 @@ function getValueGridTicks(mode, height) {
     return values;
 }
 
-function getYForValue(value, mode, height) {
-    return mode === 'pan' ? panValueToY(value, height) : valueToY(value, mode === 'pitchBend' ? 16383 : 127, height);
+function getYForValue(tick, mode, height) {
+    if (mode === 'pitchBend') return pitchBendSemitonesToY(tick.semitones, height);
+    return mode === 'pan' ? panValueToY(tick.value, height) : valueToY(tick.value, 127, height);
 }
 
 function drawValueGrid(width, height, mode) {
     const ticks = getValueGridTicks(mode, height);
     ticks.forEach(tick => {
-        const y = getYForValue(tick.value, mode, height);
+        const y = getYForValue(tick, mode, height);
         ctx.strokeStyle = tick.center ? '#777f82' : tick.major ? '#343b3e' : '#292f31';
         ctx.lineWidth = tick.center ? 1.35 : 1;
         ctx.beginPath();
@@ -142,7 +160,7 @@ function renderValueRuler(height, mode) {
     rulerCtx.textBaseline = 'middle';
 
     ticks.forEach(tick => {
-        const y = getYForValue(tick.value, mode, height);
+        const y = getYForValue(tick, mode, height);
         rulerCtx.strokeStyle = tick.center ? '#929a9d' : tick.major ? '#50595c' : '#343b3e';
         rulerCtx.lineWidth = tick.center ? 1.4 : 1;
         rulerCtx.beginPath();
@@ -191,18 +209,17 @@ function renderVelocity(width, height) {
 function renderAutomation(width, height, type) {
     const channel = getTrackMidiChannel(STATE.activeTrackId);
     const isPan = type === 'pan';
-    const max = isPan ? 127 : 16383;
     const events = getChannelAutomationEvents(channel, type);
     if (!events.length) return;
     ctx.strokeStyle = isPan ? '#78a9cc' : ORANGE;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     let previousX = 0;
-    let previousY = isPan ? height / 2 : valueToY(8192, max, height);
+    let previousY = isPan ? height / 2 : pitchBendSemitonesToY(0, height);
     ctx.moveTo(previousX, previousY);
     events.forEach(event => {
         const x = tickToX(event.tick);
-        const y = isPan ? panValueToY(event.value, height) : valueToY(event.value, max, height);
+        const y = isPan ? panValueToY(event.value, height) : pitchBendSemitonesToY(pitchBendRawToSemitones(event.value), height);
         if (isPan || event.interpolation === 'step') {
             ctx.lineTo(x, previousY);
             ctx.lineTo(x, y);
@@ -217,7 +234,7 @@ function renderAutomation(width, height, type) {
 
     events.forEach(event => {
         const x = tickToX(event.tick);
-        const y = isPan ? panValueToY(event.value, height) : valueToY(event.value, max, height);
+        const y = isPan ? panValueToY(event.value, height) : pitchBendSemitonesToY(pitchBendRawToSemitones(event.value), height);
         if (x < -10 || x > width + 10) return;
         const isHighlighted = highlightedEvent?.id === event.id && highlightedEvent?.trackId === event.trackId;
         ctx.save();
@@ -267,6 +284,7 @@ export function renderControllerLane() {
     const width = canvas.width;
     const height = canvas.height;
     const mode = STATE.controllerMode;
+    if (mode === 'pitchBend') syncPitchBendViewState();
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = '#202426';
     ctx.fillRect(0, 0, width, height);

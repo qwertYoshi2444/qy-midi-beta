@@ -1,4 +1,4 @@
-import { STATE, initHistory, addTrack } from './state.js';
+import { STATE, initHistory, addTrack, syncPitchBendViewState } from './state.js';
 import { getPreferences } from './preferences.js';
 import { loadReferenceAudio, updateMasterVolume, updateReferenceVolume, updateReferencePlaybackParams, stopReferenceAudio, stopAllSounds } from './audio-engine.js';
 
@@ -178,6 +178,7 @@ function validateProjectData(data) {
 
 export async function applyProjectData(data) {
     validateProjectData(data);
+    window.dispatchEvent(new CustomEvent('qym:project-will-change'));
     const state = data.state;
     stopAllSounds();
     stopReferenceAudio();
@@ -197,11 +198,20 @@ export async function applyProjectData(data) {
     STATE.lastDuration = preferences.defaultNoteDuration;
     STATE.tracks = clone(state.tracks).map(track => ({
         ...track,
+        swing: Math.max(0, Math.min(100, Number(track.swing) || 0)),
+        swingDivision: [4, 8, 16, 32, 64].includes(Number(track.swingDivision)) ? Number(track.swingDivision) : 16,
+        pitchBendViewRange: (() => { const raw = Number(track.pitchBendViewRange ?? 2); return Math.max(0.0625, Math.min(128, Number.isFinite(raw) && raw > 0 ? raw : 2)); })(),
+        pitchBendViewCenter: (() => { const raw = Number(track.pitchBendViewCenter ?? 0); return Math.max(-128, Math.min(128, Number.isFinite(raw) ? raw : 0)); })(),
         notes: (track.notes || []).map(note => ({ selected: false, velocity: 100, ...note })),
         panEvents: (track.panEvents || []).map(event => ({ ...event })),
-        pitchBendEvents: (track.pitchBendEvents || []).map(event => ({ ...event }))
+        pitchBendEvents: (track.pitchBendEvents || []).map(event => ({
+            ...event,
+            interpolation: event.interpolation === 'linear' ? 'linear' : 'step'
+        }))
     }));
     if (!STATE.tracks.some(track => track.id === STATE.activeTrackId)) STATE.activeTrackId = STATE.tracks[0]?.id ?? null;
+    STATE.pitchBendViewTrackId = null;
+    syncPitchBendViewState();
     STATE.selectedTrackIds = new Set(STATE.activeTrackId === null ? [] : [STATE.activeTrackId]);
     STATE.dyingNotes = [];
     STATE.referenceTrack = {
@@ -236,6 +246,15 @@ function syncProjectControls() {
         playButton.classList.remove('playing');
         playButton.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"></path></svg> <span id="label-play">Play</span>';
     }
+    const recordButton = document.getElementById('btn-record');
+    if (recordButton) {
+        recordButton.classList.remove('recording');
+        recordButton.setAttribute('aria-pressed', 'false');
+    }
+    ['btn-play', 'btn-rewind', 'btn-loop'].forEach(id => {
+        const button = document.getElementById(id);
+        if (button) button.disabled = false;
+    });
     const bindings = {
         'bpm-input': STATE.bpm,
         'rate-input': preferences.playbackRate,
@@ -377,6 +396,7 @@ export async function saveProject(saveAs = false) {
 
 export function newProject() {
     if (isProjectDirty() && !window.confirm('Discard the unsaved changes and create a new project?')) return false;
+    window.dispatchEvent(new CustomEvent('qym:project-will-change'));
     stopAllSounds();
     STATE.isPlaying = false;
     stopReferenceAudio();

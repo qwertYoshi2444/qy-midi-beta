@@ -6,7 +6,7 @@ const GROUPS = [
         { key: 'editor', label: 'Editor', icon: '⌁', description: 'Note defaults, snap and controller tools', searchText: 'Velocity default value, note duration, snap resolution, controller view mode' }
     ]},
     { label: 'Playback', items: [
-        { key: 'playback', label: 'Playback', icon: '▶', description: 'Playback speed', searchText: 'rate speed tempo playback rate' }
+        { key: 'playback', label: 'Playback', icon: '▶', description: 'Playback speed, metronome level and recording count-in', searchText: 'rate speed tempo playback rate metronome click volume count-in' }
     ]},
     { label: 'Interface', items: [
         { key: 'interface', label: 'Interface', icon: '▣', description: 'Controller lane and mobile controls', searchText: 'lane height collapse expand panel floating mobile touch controls' }
@@ -35,8 +35,11 @@ function renderEditor(prefs) {
 
 function renderPlayback(prefs) {
     return `<div class="workspace-content-inner"><h1 class="workspace-page-title">Playback</h1><p class="workspace-page-subtitle">Set the default playback behavior. These preferences do not alter a project's note or automation data.</p>
-        ${section('TRANSPORT', settingRow('Default Playback Rate', 'Initial playback speed. The range is 0.25× to 2.00×.', `<div><input class="workspace-control" data-pref="playbackRate" type="range" min="0.25" max="2" step="0.05" value="${prefs.playbackRate}"><div class="workspace-inline-value" data-value-for="playbackRate">${prefs.playbackRate.toFixed(2)}×</div></div>`))}
-        <div class="workspace-help-callout">Playback rate is an application preference. BPM remains project data and is saved with the project.</div>
+        ${section('TRANSPORT',
+            settingRow('Default Playback Rate', 'Initial playback speed. The range is 0.25× to 2.00×.', `<div><input class="workspace-control" data-pref="playbackRate" type="range" min="0.25" max="2" step="0.05" value="${prefs.playbackRate}"><div class="workspace-inline-value" data-value-for="playbackRate">${prefs.playbackRate.toFixed(2)}×</div></div>`) +
+            settingRow('Metronome Volume', 'Set the click level independently of the master volume.', `<div><input class="workspace-control" data-pref="metronomeVolume" type="range" min="0" max="100" step="1" value="${prefs.metronomeVolume}"><div class="workspace-inline-value" data-value-for="metronomeVolume">${prefs.metronomeVolume}%</div></div>`) +
+            settingRow('Recording Count-in', 'Play a four-beat count-in before recording starts. Independent of playback metronome state.', `<select class="workspace-control" data-pref="countInEnabled"><option value="false" ${!prefs.countInEnabled?'selected':''}>Off</option><option value="true" ${prefs.countInEnabled?'selected':''}>On</option></select>`))}
+        <div class="workspace-help-callout">Playback rate is an application preference. BPM remains project data and is saved with the project. The toolbar controls the playback metronome; recording count-in is an independent preference.</div>
     </div>`;
 }
 
@@ -73,12 +76,12 @@ function renderCategory(item) {
 function handlePreferenceControl(control) {
     const key = control.dataset.pref;
     let value = control.value;
-    if (['defaultVelocity', 'defaultNoteDuration', 'controllerLaneHeight', 'snap'].includes(key)) value = Number(value);
-    if (['controllerLaneOpen', 'mobilePanelExpanded'].includes(key)) value = value === 'true';
+    if (['defaultVelocity', 'defaultNoteDuration', 'controllerLaneHeight', 'snap', 'metronomeVolume'].includes(key)) value = Number(value);
+    if (['controllerLaneOpen', 'mobilePanelExpanded', 'countInEnabled'].includes(key)) value = value === 'true';
     if (key === 'playbackRate') value = Number(value);
     updatePreference(key, value);
     const valueDisplay = document.querySelector(`[data-value-for="${key}"]`);
-    if (valueDisplay) valueDisplay.textContent = key === 'playbackRate' ? `${Number(value).toFixed(2)}×` : key === 'controllerLaneHeight' ? `${value}px` : String(value);
+    if (valueDisplay) valueDisplay.textContent = key === 'playbackRate' ? `${Number(value).toFixed(2)}×` : key === 'controllerLaneHeight' ? `${value}px` : key === 'metronomeVolume' ? `${value}%` : String(value);
 }
 
 export function openSettings() {
