@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>QwertY MIDI Editor</title>
 
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -68,20 +68,29 @@
             user-select: text;
         }
 
-        body { 
-            margin: 0; padding: 0; 
-            background-color: var(--bg-panel); color: var(--text-primary); 
-            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; 
+        html, body {
+            width: 100%;
+            height: 100%;
+            margin: 0;
             overflow: hidden;
+        }
+        body {
+            padding: 0;
+            background-color: var(--bg-panel); color: var(--text-primary);
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
             touch-action: auto;
             overscroll-behavior: none;
-            padding-bottom: env(safe-area-inset-bottom);
-            padding-top: env(safe-area-inset-top);
-            padding-left: env(safe-area-inset-left);
-            padding-right: env(safe-area-inset-right);
         }
-        
-        #app-container { display: flex; flex-direction: column; height: 100vh; width: 100vw; }
+
+        #app-container {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100vh;
+            height: 100dvh;
+            padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+            overflow: hidden;
+        }
         
         /* トップメニューバー */
         #top-menu-bar {
