@@ -274,6 +274,33 @@ export function getChannelPitchBendRange(channel) {
     return range;
 }
 
+/**
+ * Expand the MIDI sensitivity for a channel without changing the actual
+ * semitone offset represented by its existing 14-bit events.
+ * Pitch Bend Sensitivity is channel-wide, so all tracks assigned to the
+ * channel are updated together (including mirrored controller data).
+ */
+export function ensureChannelPitchBendRange(channel, requiredSemitones) {
+    const currentRange = getChannelPitchBendRange(channel);
+    const requestedRange = Math.max(0, Math.min(127.99, Math.abs(Number(requiredSemitones) || 0)));
+    // RPN 0,0 stores semitones plus whole cents; round upward so the requested
+    // extreme remains representable instead of being clipped by MIDI export.
+    const requiredRange = Math.min(127.99, Math.ceil((requestedRange - 1e-9) * 100) / 100);
+    if (requiredRange <= currentRange + 1e-7) return false;
+
+    const nextRange = requiredRange;
+    const scale = currentRange > 0 ? currentRange / nextRange : 0;
+    STATE.tracks.forEach(track => {
+        if (getTrackMidiChannel(track) !== channel) return;
+        track.pitchBendRange = nextRange;
+        track.pitchBendEvents = (track.pitchBendEvents || []).map(event => ({
+            ...event,
+            value: Math.max(0, Math.min(16383, Math.round(8192 + (Number(event.value ?? 8192) - 8192) * scale)))
+        }));
+    });
+    return true;
+}
+
 // --- Undo/Redo History System ---
 export const History = {
     states: [],

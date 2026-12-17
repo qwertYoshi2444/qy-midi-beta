@@ -176,7 +176,7 @@ function startRecording() {
         callbacks.showToast('Recording count-in');
         // AudioContext time and wall-clock time are both monotonic; use the scheduled
         // count duration so recording begins after the fourth beat's interval.
-        const safeBpm = Math.max(20, Math.min(400, Number(STATE.bpm) || 120));
+        const safeBpm = Math.max(10, Math.min(1000, Number(STATE.bpm) || 120));
         const beatMs = 60000 / safeBpm;
         countInTimer = setTimeout(beginRecording, Math.max(0, beatMs * 4 + 50));
         return;

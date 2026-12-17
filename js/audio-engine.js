@@ -464,7 +464,7 @@ function scheduleMetronomeClick(time, accented = false, ownerSet = metronomeNode
 export function scheduleCountIn(bpm, beats = 4) {
     initAudio();
     if (!audioCtx) return null;
-    const safeBpm = Math.max(20, Math.min(400, Number(bpm) || 120));
+    const safeBpm = Math.max(10, Math.min(1000, Number(bpm) || 120));
     const beatSeconds = 60 / safeBpm;
     const count = Math.max(1, Math.min(16, Math.round(Number(beats) || 4)));
     const startTime = audioCtx.currentTime + 0.05;

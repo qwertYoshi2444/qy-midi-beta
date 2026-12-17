@@ -1,6 +1,6 @@
 import {
     STATE, saveHistory, getSelectedNotes, getTrackMidiChannel,
-    getChannelAutomationEvents, getAutomationValueAtTick, getChannelPitchBendRange, getMelodicTrackCount, syncPitchBendViewState
+    getChannelAutomationEvents, getAutomationValueAtTick, getChannelPitchBendRange, ensureChannelPitchBendRange, getMelodicTrackCount, syncPitchBendViewState
 } from './state.js';
 import { xToTick, tickToX, snapTick } from './utils.js';
 import { renderAll, startLerpAnimation } from './renderer.js';
@@ -87,6 +87,10 @@ function getLaneValue(y, mode) {
         const viewCenter = getPitchBendViewCenter(track);
         const semitones = viewCenter + (ratio * 2 - 1) * viewRange;
         const snapped = snap > 0 ? Math.round(semitones / snap) * snap : semitones;
+        // MIDI Pitch Bend is channel-wide. Raise its sensitivity as needed and
+        // rescale existing raw points in state.js so their semitone values stay
+        // unchanged before encoding the new point.
+        ensureChannelPitchBendRange(getTrackMidiChannel(track), Math.abs(snapped));
         return pitchBendSemitonesToRaw(snapped, track);
     }
     if (mode === 'pan') {
@@ -1124,21 +1128,11 @@ let controllerSnapSelect = null;
 const controllerSnapDefaults = { velocity: 1, pan: 1, pitchBend: 0.1 };
 const controllerSnapValues = { velocity: [1, 5, 10, 32], pan: [1, 5, 10, 32], pitchBend: [0, 0.1, 1] };
 let controllerRandomizeButton = null;
-let controllerHelp = null;
 
 export function refreshControllerUI() {
     const mode = STATE.controllerMode;
     if (mode === 'velocity') setControllerHoverTarget(null);
     if (controllerModeSelect && controllerModeSelect.value !== mode) controllerModeSelect.value = mode;
-    if (controllerHelp) {
-        controllerHelp.textContent = mode === 'velocity'
-            ? (velocityEditMode === 'draw'
-                ? 'Velocity Draw · drag to draw · hold Shift for a straight line'
-                : 'Velocity Individual · drag a stem to change its value')
-            : mode === 'pan'
-                ? 'Pan scale · CC10 is channel-wide · Range bar: click to seek, middle-drag to select'
-                : 'Pitch Bend · Ctrl+wheel: horizontal zoom · Alt+wheel: vertical zoom · Wheel: vertical scroll · Middle-drag: pan';
-    }
     if (controllerRandomizeButton) {
         controllerRandomizeButton.disabled = mode === 'pitchBend';
         controllerRandomizeButton.title = mode === 'pitchBend' ? 'Pitch Bend randomizer is not included' : 'Randomize selected notes';
@@ -1150,7 +1144,9 @@ export function refreshControllerUI() {
         controllerSnapSelect.replaceChildren(...options.map(value => {
             const option = document.createElement('option');
             option.value = String(value);
-            option.textContent = mode === 'pitchBend' ? `${Number(value).toFixed(1)} st` : String(value);
+            option.textContent = mode === 'pitchBend'
+                ? ({ 0: 'none', 0.1: '1/10', 1: '1' }[Number(value)] ?? `${Number(value)} st`)
+                : String(value);
             return option;
         }));
         controllerSnapSelect.value = String(options.includes(current) ? current : options[0]);
@@ -1166,7 +1162,6 @@ export function setupControllerUI() {
     controllerSnapSelect = document.getElementById('controller-value-snap');
     controllerRandomizeButton = document.getElementById('btn-controller-randomize');
     const modal = document.getElementById('controller-randomizer-modal');
-    controllerHelp = document.getElementById('controller-help');
     interpolationMenu = document.getElementById('pitch-bend-interpolation-menu');
     interpolationMenu?.addEventListener('pointerdown', event => event.stopPropagation());
     interpolationMenu?.querySelectorAll('[data-interpolation]').forEach(button => {

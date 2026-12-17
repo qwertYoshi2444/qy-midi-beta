@@ -15,10 +15,12 @@ import { initProjectIO, initUnsavedProtection, isProjectDirty } from './project-
 import { initAutosave } from './autosave.js';
 import { initKeyboardRecording } from './keyboard-recording.js';
 import { initQuantize, openQuantizeModal } from './quantize.js';
+import { initMusicTools } from './music-tools.js';
 
 let editingTrackId = null; 
 let editingColorTrackId = null;
 let pendingMidiData = null; 
+let openMusicTools = () => showToast('Music generation tools are not ready.');
 
 let initialSynthSettings = null; 
 const isMobile = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
@@ -116,6 +118,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setupRefTrackPanel(); 
     setupTrackPanel();
     setupSynthModal();
+    openMusicTools = initMusicTools({ setupTrackPanel, showToast });
     setupRefSettingsModal();
     setupColorPickerModal();
     setupMidiLoadModal(); 
@@ -1423,6 +1426,21 @@ function showTrackMenu(e, trackId) {
             menu.classList.remove('show');
         };
     }
+
+    const generatorActions = [
+        ['ctx-menu-arpeggiator', 'arpeggio'],
+        ['ctx-menu-voicing', 'voicing'],
+        ['ctx-menu-harmony', 'harmony']
+    ];
+    generatorActions.forEach(([elementId, mode]) => {
+        const button = document.getElementById(elementId);
+        if (!button) return;
+        button.onclick = (ev) => {
+            ev.preventDefault();
+            menu.classList.remove('show');
+            openMusicTools(trackId, mode);
+        };
+    });
 
     document.getElementById('ctx-menu-delete').onclick = (ev) => {
         ev.preventDefault();
