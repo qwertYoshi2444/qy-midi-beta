@@ -152,6 +152,10 @@
             border: 1px solid var(--border-control);
             border-radius: var(--radius-md);
             z-index: 3000;
+            opacity: 0;
+            transition: opacity 110ms ease-out, display 110ms allow-discrete;
+            transition-behavior: allow-discrete;
+            pointer-events: none;
         }
         .top-menu-dropdown::-webkit-scrollbar { width: 6px; }
         .top-menu-dropdown::-webkit-scrollbar-track { background: transparent; }
@@ -159,6 +163,8 @@
 
         .top-menu-item:hover .top-menu-dropdown {
             display: block;
+            opacity: 1;
+            pointer-events: auto;
         }
         .top-menu-dropdown a {
             color: var(--text-primary);
@@ -390,6 +396,10 @@
             z-index: 2000;
             border: 1px solid var(--border-control);
             border-radius: var(--radius-md);
+            opacity: 0;
+            transition: opacity 110ms ease-out, display 110ms allow-discrete;
+            transition-behavior: allow-discrete;
+            pointer-events: none;
         }
         .context-menu a {
             color: var(--text-primary);
@@ -401,7 +411,11 @@
             cursor: pointer;
         }
         .context-menu a:hover { background-color: var(--bg-hover); color: #fff; }
-        .context-menu.show { display: block; }
+        .context-menu.show {
+            display: block;
+            opacity: 1;
+            pointer-events: auto;
+        }
         .context-menu a.danger { color: #ff7070; }
         .context-menu a.danger:hover { background-color: var(--danger); color: #fff; }
 
@@ -709,10 +723,6 @@
         }
         #btn-controller-randomize:hover { background: var(--bg-hover); color: #fff; }
         #btn-controller-randomize:disabled { opacity: 0.4; cursor: not-allowed; }
-        #controller-help {
-            color: var(--text-muted); font-size: 10px;
-            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-        }
         .controller-side-spacer { width: 14px; height: 100%; border-left: 1px solid var(--border-subtle); flex-shrink: 0; }
         #controller-range-row {
             display: flex; flex: 0 0 28px; height: 28px; min-height: 28px;
@@ -742,8 +752,16 @@
             min-width: 112px; padding: 4px; gap: 2px;
             background: #252a2d; border: 1px solid #4a5357; border-radius: 6px;
             box-shadow: 0 5px 18px rgba(0,0,0,0.42);
+            opacity: 0;
+            transition: opacity 120ms ease-out, display 120ms allow-discrete;
+            transition-behavior: allow-discrete;
+            pointer-events: none;
         }
         #pitch-bend-interpolation-menu[hidden] { display: none; }
+        #pitch-bend-interpolation-menu:not([hidden]) {
+            opacity: 1;
+            pointer-events: auto;
+        }
         #pitch-bend-interpolation-menu button {
             display: flex; align-items: center; gap: 9px; width: 100%; height: 29px;
             padding: 0 9px; border: 1px solid transparent; border-radius: 4px;
@@ -768,8 +786,16 @@
             display: none; position: fixed; inset: 0; z-index: 5000;
             align-items: center; justify-content: center; padding: 20px;
             background: rgba(0, 0, 0, 0.6);
+            opacity: 0;
+            transition: opacity 170ms ease-out, display 170ms allow-discrete;
+            transition-behavior: allow-discrete;
+            pointer-events: none;
         }
-        #workspace-modal.show { display: flex; }
+        #workspace-modal.show {
+            display: flex;
+            opacity: 1;
+            pointer-events: auto;
+        }
         body.workspace-open { touch-action: auto; }
         #workspace-modal { touch-action: auto; }
         .workspace-sidebar { touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; -webkit-user-select: none; user-select: none; }
@@ -783,6 +809,11 @@
             min-width: 0; min-height: 0; display: flex; flex-direction: column;
             background: var(--bg-panel); border: 1px solid var(--border-control); border-radius: var(--radius-lg);
             box-shadow: var(--shadow-modal); overflow: hidden;
+            translate: 0 5px;
+            transition: translate 170ms ease-out;
+        }
+        #workspace-modal.show .workspace-window {
+            translate: 0 0;
         }
         .workspace-titlebar {
             height: 48px; flex: 0 0 48px; display: flex; align-items: center; justify-content: space-between;
@@ -972,8 +1003,18 @@
             background-color: var(--bg-panel); border: 1px solid var(--border-control);
             border-radius: var(--radius-lg); padding: 16px 18px;
             box-shadow: var(--shadow-modal); z-index: 1000;
+            opacity: 0;
+            translate: 0 5px;
+            transition: opacity 160ms ease-out, translate 160ms ease-out, display 160ms allow-discrete;
+            transition-behavior: allow-discrete;
+            pointer-events: none;
         }
-        .modal-overlay.show { display: block; }
+        .modal-overlay.show {
+            display: block;
+            opacity: 1;
+            translate: 0 0;
+            pointer-events: auto;
+        }
         
         #synth-modal { width: 330px; max-width: calc(100vw - 24px); }
         #quantize-modal { width: 300px; max-width: calc(100vw - 24px); }
@@ -1058,8 +1099,16 @@
             right: calc(16px + env(safe-area-inset-right));
             bottom: calc(16px + env(safe-area-inset-bottom));
             z-index: 2000;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 120ms ease-out, display 120ms allow-discrete;
+            transition-behavior: allow-discrete;
         }
-        #mobile-edit-dock.show { display: block; }
+        #mobile-edit-dock.show {
+            display: block;
+            opacity: 1;
+            pointer-events: auto;
+        }
         #mobile-edit-panel {
             display: grid; position: relative;
             background-color: rgba(44, 48, 50, 0.96);
@@ -1132,6 +1181,740 @@
             #velocity-edit-mode { width: 100px; }
             #controller-value-snap { width: 68px; }
         }
+
+        /* MIDI generation tools */
+        #music-tools-modal {
+            width: min(560px, calc(100vw - 24px));
+            height: min(470px, calc(100vh - 24px));
+            height: min(470px, calc(100dvh - 24px));
+            padding: 14px 16px;
+            overflow: hidden;
+            flex-direction: column;
+        }
+        #music-tools-modal.show {
+            display: flex;
+            opacity: 1;
+            translate: 0 0;
+        }
+        #music-tools-modal [hidden] {
+            display: none !important;
+        }
+
+        .music-tool-heading {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            border-bottom: 1px solid var(--border-panel);
+            padding-bottom: 9px;
+            margin-bottom: 10px;
+            flex-shrink: 0;
+        }
+        .music-tool-heading .modal-title {
+            flex: 1;
+            margin: 0;
+            padding: 0;
+            border: 0;
+        }
+        .music-tool-close {
+            width: 24px;
+            height: 24px;
+            padding: 0;
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 16px;
+            line-height: 1;
+            cursor: pointer;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .music-tool-close:hover {
+            background: var(--bg-hover);
+            border-color: var(--border-control);
+            color: #fff;
+        }
+
+        /* ツールバー .tool-btn-group と統一したフラットなセグメントタブ */
+        .music-tool-tabs {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 2px;
+            padding: 2px;
+            margin-bottom: 10px;
+            background-color: #25292b;
+            border: 1px solid var(--border-subtle);
+            border-radius: var(--radius-md);
+            flex-shrink: 0;
+        }
+        .music-tool-tabs button {
+            height: 24px;
+            padding: 0 8px;
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 12px;
+            cursor: pointer;
+            transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease;
+        }
+        .music-tool-tabs button:hover {
+            background-color: #363b3e;
+            color: #fff;
+        }
+        .music-tool-tabs button.active {
+            background-color: var(--accent);
+            border-color: var(--accent-border);
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .music-tool-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            padding-right: 2px;
+        }
+        .music-tool-body::-webkit-scrollbar { width: 6px; }
+        .music-tool-body::-webkit-scrollbar-track { background: var(--bg-inset); }
+        .music-tool-body::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 3px; }
+
+        .music-tool-panel {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        /* インセットセクションカード（#synth-modal / #workspace-modal 準拠） */
+        .music-tool-group {
+            background-color: #25282a;
+            border: 1px solid var(--border-panel);
+            border-radius: var(--radius-md);
+            padding: 8px 10px;
+        }
+        .music-tool-group-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 7px;
+        }
+        .music-tool-group-title {
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: 0.9px;
+            text-transform: uppercase;
+            color: var(--text-muted);
+        }
+        .music-tool-group-sub {
+            font-size: 10px;
+            color: var(--text-muted);
+        }
+
+        /* 2列フラットフォーム */
+        .music-tool-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px 14px;
+            align-items: center;
+        }
+        .music-tool-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-width: 0;
+        }
+        .music-tool-row.full {
+            grid-column: 1 / -1;
+        }
+        .music-tool-label {
+            font-size: 11px;
+            color: var(--text-secondary);
+            white-space: nowrap;
+            flex-shrink: 0;
+        }
+        .music-tool-row select,
+        .music-tool-row input[type="number"],
+        .music-tool-row input[type="text"] {
+            width: 146px;
+            max-width: 100%;
+            min-width: 0;
+            height: 26px;
+            padding: 0 6px;
+            background-color: var(--bg-inset);
+            border: 1px solid var(--border-control);
+            border-radius: var(--radius-sm);
+            color: var(--text-primary);
+            font-size: 12px;
+            outline: none;
+        }
+        .music-tool-row.full select,
+        .music-tool-row.full input[type="text"] {
+            flex: 1;
+            width: auto;
+        }
+        .music-tool-row select:focus,
+        .music-tool-row input[type="number"]:focus,
+        .music-tool-row input[type="text"]:focus {
+            border-color: var(--accent);
+        }
+        .music-tool-row select:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+        }
+        .music-tool-row input[type="number"] {
+            text-align: center;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* MIDIレンジ（Min – Max） */
+        .music-tool-range-pair {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            width: 146px;
+        }
+        .music-tool-range-pair input[type="number"] {
+            flex: 1;
+            width: 0;
+            min-width: 44px;
+        }
+        .music-tool-range-sep {
+            color: var(--text-muted);
+            font-size: 11px;
+            flex-shrink: 0;
+        }
+
+        /* インラインチェックボックス・ボイス行 */
+        .music-tool-check {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--text-primary);
+            font-size: 12px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .music-tool-check input[type="checkbox"] {
+            width: 13px;
+            height: 13px;
+            margin: 0;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+        .music-tool-checks {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px 14px;
+        }
+
+        .music-tool-voice-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 3px 0;
+        }
+        .music-tool-voice-row + .music-tool-voice-row {
+            border-top: 1px solid #32373a;
+            margin-top: 3px;
+            padding-top: 6px;
+        }
+        .music-tool-voice-ctrl {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .music-tool-voice-ctrl select {
+            width: 110px;
+            height: 26px;
+        }
+
+        /* Auto Harmony Advanced (Pure CSS toggle) */
+        .music-tool-advanced-wrap {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 6px;
+            background-color: #25282a;
+            border: 1px solid var(--border-panel);
+            border-radius: var(--radius-md);
+            padding: 7px 10px;
+        }
+        .music-tool-advanced-checkbox {
+            width: 13px;
+            height: 13px;
+            margin: 0;
+            accent-color: var(--accent);
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .music-tool-advanced-label {
+            font-size: 12px;
+            color: var(--text-primary);
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .music-tool-advanced-sub {
+            margin-left: auto;
+            font-size: 10px;
+            color: var(--text-muted);
+            cursor: pointer;
+        }
+        .music-tool-advanced-content {
+            display: none;
+            flex-basis: 100%;
+            width: 100%;
+            flex-direction: column;
+            gap: 10px;
+            margin-top: 4px;
+            padding-top: 8px;
+            border-top: 1px solid #32373a;
+        }
+        .music-tool-advanced-checkbox:checked ~ .music-tool-advanced-content {
+            display: flex;
+        }
+        .music-tool-advanced-section {
+            display: flex;
+            flex-direction: column;
+        }
+        .music-tool-advanced-section + .music-tool-advanced-section {
+            padding-top: 8px;
+            border-top: 1px solid #32373a;
+        }
+
+        #harmony-manual-range-wrap {
+            margin-top: 7px;
+            padding-top: 7px;
+            border-top: 1px solid #32373a;
+        }
+
+        /* 解析結果リスト */
+        .music-tool-results {
+            min-height: 32px;
+            max-height: 128px;
+            overflow-y: auto;
+            border: 1px solid var(--border-panel);
+            border-radius: var(--radius-sm);
+            background: var(--bg-inset);
+            padding: 4px 8px;
+        }
+        .music-tool-results::-webkit-scrollbar { width: 6px; }
+        .music-tool-results::-webkit-scrollbar-track { background: transparent; }
+        .music-tool-results::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 3px; }
+        .music-tool-result-row {
+            display: grid;
+            grid-template-columns: 96px minmax(0, 1fr);
+            gap: 8px;
+            align-items: center;
+            min-height: 26px;
+            border-bottom: 1px solid var(--border-subtle);
+            font-size: 11px;
+            color: var(--text-secondary);
+        }
+        .music-tool-result-row:last-child { border-bottom: 0; }
+        .harmony-chord-row { grid-template-columns: 108px minmax(0, 1fr); }
+        .music-tool-result-row select {
+            width: 100%;
+            min-width: 0;
+            height: 22px;
+            font-size: 11px;
+        }
+        .music-tool-empty, .music-tool-muted {
+            color: var(--text-muted);
+            font-size: 11px;
+            padding: 4px 0;
+            line-height: 1.4;
+        }
+
+        /* ステータスバーとフッター */
+        .music-tool-summary {
+            margin-top: 10px;
+            border: 1px solid var(--border-panel);
+            background: var(--bg-inset);
+            border-radius: var(--radius-sm);
+            padding: 6px 9px;
+            color: var(--text-secondary);
+            font-size: 11px;
+            line-height: 1.4;
+            font-variant-numeric: tabular-nums;
+            flex-shrink: 0;
+        }
+        .music-tool-footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 10px;
+            flex-shrink: 0;
+        }
+        .music-tool-footer .modal-btn {
+            flex: 0 1 104px;
+        }
+
+        @media (max-width: 560px) {
+            #music-tools-modal {
+                width: calc(100vw - 16px);
+                height: min(540px, calc(100vh - 16px));
+                height: min(540px, calc(100dvh - 16px));
+                padding: 12px;
+            }
+            .music-tool-tabs button {
+                font-size: 11px;
+                padding: 0 4px;
+            }
+            .music-tool-grid {
+                grid-template-columns: 1fr;
+                gap: 6px;
+            }
+            .music-tool-row select,
+            .music-tool-row input[type="number"],
+            .music-tool-row input[type="text"],
+            .music-tool-range-pair {
+                width: 55%;
+            }
+            .music-tool-result-row { grid-template-columns: 76px minmax(0, 1fr); }
+            .harmony-chord-row { grid-template-columns: 84px minmax(0, 1fr); }
+            .music-tool-footer .modal-btn { flex: 1 1 0; }
+        }
+        @media (max-width: 768px), (pointer: coarse) {
+            .music-tool-tabs button { height: 28px; }
+            .music-tool-row select,
+            .music-tool-row input[type="number"],
+            .music-tool-row input[type="text"],
+            .music-tool-voice-ctrl select {
+                height: 30px;
+                font-size: 13px;
+            }
+        }
+
+        /* Generator preset picker: native selects remain the value source for existing engine code. */
+        .preset-native-select {
+            position: absolute !important;
+            width: 1px !important;
+            height: 1px !important;
+            padding: 0 !important;
+            margin: -1px !important;
+            overflow: hidden !important;
+            clip: rect(0, 0, 0, 0) !important;
+            clip-path: inset(50%) !important;
+            white-space: nowrap !important;
+            border: 0 !important;
+        }
+        .has-preset-picker { position: relative; }
+
+        /* Compact trigger styled like the editor's existing select controls. */
+        .preset-picker-trigger {
+            width: 210px;
+            max-width: 100%;
+            height: 26px;
+            min-width: 0;
+            padding: 0 7px 0 8px;
+            background-color: var(--bg-inset);
+            border: 1px solid var(--border-control);
+            border-radius: var(--radius-sm);
+            color: var(--text-primary);
+            font-family: inherit;
+            font-size: 12px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            cursor: pointer;
+            outline: none;
+        }
+        .preset-picker-trigger:hover { border-color: #6f7579; }
+        .preset-picker-trigger:focus-visible,
+        .preset-picker-trigger[aria-expanded="true"] { border-color: var(--accent); }
+        .preset-picker-trigger-label {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: left;
+            flex: 1;
+            min-width: 0;
+        }
+        .preset-picker-icon {
+            width: 11px;
+            height: 11px;
+            flex: 0 0 11px;
+            color: var(--text-secondary);
+        }
+        .preset-picker-trigger:hover .preset-picker-icon { color: #fff; }
+        .preset-picker-trigger[aria-expanded="true"] .preset-picker-icon { color: var(--accent); }
+
+        /* Desktop: anchored floating picker. Mobile: centered backdrop picker. */
+        .preset-picker-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 9000;
+            pointer-events: none;
+            visibility: hidden;
+            opacity: 0;
+            transition: opacity 120ms ease-out, visibility 120ms allow-discrete;
+            transition-behavior: allow-discrete;
+        }
+        .preset-picker-overlay.is-open {
+            visibility: visible;
+            opacity: 1;
+        }
+        .preset-picker-overlay.is-open .preset-picker-popover { pointer-events: auto; }
+        .preset-picker-popover {
+            position: fixed;
+            pointer-events: none;
+            background-color: var(--bg-panel);
+            border: 1px solid var(--border-control);
+            border-radius: var(--radius-md);
+            box-shadow: 0 10px 28px rgba(0, 0, 0, 0.58);
+            display: flex;
+            flex-direction: column;
+            width: min(512px, calc(100vw - 16px));
+            max-height: min(460px, calc(100vh - 16px));
+            overflow: hidden;
+        }
+        .preset-picker-header {
+            height: 34px;
+            min-height: 34px;
+            padding: 0 10px 0 12px;
+            background-color: var(--bg-surface);
+            border-bottom: 1px solid var(--border-subtle);
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+        .preset-picker-title {
+            color: #ececec;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: .3px;
+            white-space: nowrap;
+        }
+        .preset-picker-note {
+            margin-left: auto;
+            color: var(--text-secondary);
+            font-size: 10px;
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            white-space: nowrap;
+        }
+        .key-swatch {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .key-swatch i {
+            display: inline-block;
+            width: 7px;
+            height: 7px;
+            border-radius: 1px;
+            background-color: var(--accent);
+        }
+        .key-swatch.tone i { background-color: #cfd5da; }
+        .preset-picker-close {
+            display: none;
+            width: 24px;
+            height: 24px;
+            padding: 0;
+            border: 1px solid transparent;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            color: var(--text-secondary);
+            font-size: 17px;
+            line-height: 1;
+            cursor: pointer;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+        }
+        .preset-picker-close:hover { background-color: var(--bg-hover); color: #fff; }
+
+        /* The inset scroll well contains section headings and independently generated grids. */
+        .preset-picker-scroll {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            background-color: #212426;
+            padding: 10px 10px 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .preset-picker-scroll::-webkit-scrollbar { width: 6px; }
+        .preset-picker-scroll::-webkit-scrollbar-track { background: var(--bg-inset); }
+        .preset-picker-scroll::-webkit-scrollbar-thumb { background: var(--border-control); border-radius: 3px; }
+        .preset-picker-section {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .preset-picker-section-label {
+            padding: 0 2px;
+            color: var(--text-muted);
+            font-size: 9px;
+            font-weight: 700;
+            letter-spacing: .9px;
+            text-transform: uppercase;
+        }
+        .preset-picker-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 6px;
+        }
+        .preset-picker-item {
+            aspect-ratio: 1 / 1;
+            min-width: 0;
+            padding: 0;
+            background-color: #191c1d;
+            border: 1px solid #32373a;
+            border-radius: var(--radius-sm);
+            display: flex;
+            flex-direction: column;
+            align-items: stretch;
+            overflow: hidden;
+            cursor: pointer;
+            text-align: left;
+            color: var(--text-primary);
+            outline: none;
+        }
+        .preset-picker-item:hover { background-color: #1e2224; border-color: #5a6166; }
+        .preset-picker-item:focus-visible { border-color: #88ccff; }
+        .preset-picker-item.selected {
+            background-color: #24201d;
+            border-color: var(--accent);
+            box-shadow: inset 0 2px 0 var(--accent);
+        }
+        .preset-picker-preview {
+            flex: 1 1 auto;
+            min-height: 0;
+            width: 100%;
+            padding: 5px 5px 2px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .preset-picker-preview svg { width: 100%; height: 100%; display: block; }
+        .preset-picker-item-footer {
+            flex-shrink: 0;
+            padding: 4px 6px 5px;
+            background-color: #202426;
+            border-top: 1px solid #2b3033;
+            display: flex;
+            flex-direction: column;
+            gap: 1px;
+        }
+        .preset-picker-item.selected .preset-picker-item-footer {
+            background-color: #2a2420;
+            border-top-color: rgba(255, 102, 0, 0.25);
+        }
+        .preset-picker-item-name {
+            color: #dfe3e6;
+            font-size: 10.5px;
+            font-weight: 600;
+            line-height: 1.2;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .preset-picker-item.selected .preset-picker-item-name { color: #fff; }
+        .preset-picker-item-meta {
+            color: var(--text-muted);
+            font-size: 9px;
+            line-height: 1.15;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+        .preset-picker-item.selected .preset-picker-item-meta { color: #b7aca4; }
+
+        @media (max-width: 460px) {
+            .preset-picker-note { display: none; }
+        }
+        @media (max-width: 560px) {
+            .preset-picker-trigger {
+                width: 196px;
+                max-width: 100%;
+                height: 30px;
+                font-size: 13px;
+            }
+            .preset-picker-overlay {
+                pointer-events: none;
+                background-color: rgba(12, 14, 15, 0.78);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 12px;
+            }
+            .preset-picker-overlay.is-open { pointer-events: auto; }
+            .preset-picker-popover {
+                position: static;
+                width: min(410px, 100%);
+                max-height: calc(100dvh - 24px);
+                border-radius: var(--radius-lg);
+            }
+            .preset-picker-close { display: inline-flex; }
+            .preset-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+        }
+
+        /* Short opacity-only motion for menus; menu items and buttons receive no new motion. */
+        @media (max-width: 560px) {
+            .preset-picker-trigger { width: 55%; max-width: 55%; height: 30px; font-size: 13px; }
+            .preset-picker-overlay {
+                pointer-events: none;
+                background: rgba(0, 0, 0, .72);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 14px;
+            }
+            .preset-picker-overlay.is-open { pointer-events: auto; }
+            .preset-picker-popover {
+                position: static;
+                width: min(410px, 100%);
+                max-height: calc(100dvh - 28px);
+                border-radius: var(--radius-lg);
+                padding: 12px;
+            }
+            .preset-picker-close { display: inline-flex; }
+            .preset-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+            .preset-picker-popover[data-cols="3"] .preset-picker-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .modal-overlay,
+            #workspace-modal,
+            .workspace-window,
+            .context-menu,
+            .top-menu-dropdown,
+            #pitch-bend-interpolation-menu,
+            #mobile-edit-dock,
+            .preset-picker-overlay {
+                transition-duration: 0.01ms !important;
+            }
+        }
+
+        /* Initial states for discrete display transitions (Chromium 117+). */
+        @starting-style {
+            .top-menu-item:hover .top-menu-dropdown { opacity: 0; }
+            .context-menu.show { opacity: 0; }
+            #pitch-bend-interpolation-menu:not([hidden]) { opacity: 0; }
+            #mobile-edit-dock.show { opacity: 0; }
+            #workspace-modal.show { opacity: 0; }
+            #workspace-modal.show .workspace-window { translate: 0 5px; }
+            .modal-overlay.show { opacity: 0; translate: 0 5px; }
+            #music-tools-modal.show { opacity: 0; translate: 0 5px; }
+            .preset-picker-overlay.is-open { opacity: 0; }
+        }
+
     </style>
 </head>
 <body>
@@ -1247,7 +2030,7 @@
                     <label for="bpm-input" class="toolbar-label" title="BPM">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
                     </label>
-                    <input type="number" id="bpm-input" value="120" min="20" max="300">
+                    <input type="number" id="bpm-input" value="120" min="10" max="1000" step="0.001" inputmode="decimal">
                 </div>
 
                 <div class="toolbar-field">
@@ -1282,6 +2065,7 @@
         <div class="spacer"></div>
         
         <input type="file" id="hidden-midi-input" accept=".mid,.midi" style="display: none;">
+        <input type="file" id="hidden-project-input" accept=".qym,.json,application/json" style="display: none;" aria-label="Open QwertY MIDI Editor project">
     </div>
     
     <div id="editor-area">
@@ -1346,7 +2130,6 @@
                             <select id="controller-value-snap" aria-label="Controller vertical snap"></select>
                         </div>
                         <button id="btn-controller-randomize" type="button">Randomize</button>
-                        <span id="controller-help">Velocity bars and note-duration tails</span>
                     </div>
                     <div class="controller-side-spacer"></div>
                 </div>
@@ -1371,6 +2154,11 @@
     <a href="#" id="ctx-menu-separate">Separate Harmonies</a>
     <a href="#" id="ctx-menu-merge">Merge Selected Tracks</a>
     <a href="#" id="ctx-menu-quantize">Quantize...</a>
+    <div class="menu-separator"></div>
+    <a href="#" id="ctx-menu-arpeggiator">Arpeggiator...</a>
+    <a href="#" id="ctx-menu-voicing">Chord Voicing...</a>
+    <a href="#" id="ctx-menu-harmony">Auto Harmony...</a>
+    <div class="menu-separator"></div>
     <a href="#" id="ctx-menu-delete" class="danger">Delete</a>
 </div>
 
@@ -1520,6 +2308,248 @@
         <svg viewBox="0 0 20 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13 H12 V3 H18"/></svg>
         <span>Step</span>
     </button>
+</div>
+
+<div class="modal-overlay" id="music-tools-modal" role="dialog" aria-modal="true" aria-labelledby="music-tools-title">
+    <div class="music-tool-heading">
+        <div class="modal-title" id="music-tools-title">Generation</div>
+        <button type="button" class="music-tool-close" id="music-tool-close" aria-label="Close">×</button>
+    </div>
+    <div class="music-tool-tabs" role="tablist" aria-label="MIDI generation tools">
+        <button type="button" class="active" data-music-mode="arpeggio" role="tab" aria-selected="true">Arpeggiator</button>
+        <button type="button" data-music-mode="voicing" role="tab" aria-selected="false">Chord Voicing</button>
+        <button type="button" data-music-mode="harmony" role="tab" aria-selected="false">Auto Harmony</button>
+    </div>
+
+    <div class="music-tool-body">
+        <section class="music-tool-panel" id="music-panel-arpeggio" aria-label="Arpeggiator settings">
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Source &amp; Pattern</span>
+                </div>
+                <div class="music-tool-grid">
+                    <div class="music-tool-row full">
+                        <label class="music-tool-label" for="music-source-track">Track</label>
+                        <select id="music-source-track"></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-pattern">Pattern</label>
+                        <select id="arp-pattern">
+                            <option value="up">Up</option><option value="down">Down</option>
+                            <option value="up-down">Up &amp; Down</option><option value="down-up">Down &amp; Up</option>
+                            <option value="up-down-no-repeat">Up &amp; Down (No Repeat)</option><option value="down-up-no-repeat">Down &amp; Up (No Repeat)</option>
+                            <option value="outside-in">Outside In</option><option value="inside-out">Inside Out</option>
+                            <option value="random">Random</option><option value="as-played">As Played</option>
+                            <option value="octave-jump">Octave Jump</option><option value="wide-up">Wide Up</option><option value="wide-down">Wide Down</option>
+                            <option value="skip-up">Skip Up</option><option value="skip-down">Skip Down</option>
+                            <option value="root-fifth">1–5–1–5</option><option value="one-five-three-five">1–5–3–5</option>
+                            <option value="one-three-five-three">1–3–5–3</option><option value="one-five-eight-five">1–5–8–5</option>
+                            <option value="alberti">Alberti Bass</option><option value="broken-chord">Broken Chord</option>
+                            <option value="alternating">Alternating Low / High</option><option value="pendulum">Pendulum</option>
+                            <option value="bass-plus-arp">Bass + Arpeggio</option><option value="chord-pulse">Chord Pulse</option><option value="fifths-pulse">Fifths Pulse</option>
+                        </select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-step">Rate</label>
+                        <select id="arp-step">
+                            <option value="quarter">1/4</option><option value="eighth">1/8</option><option value="sixteenth" selected>1/16</option>
+                            <option value="thirtysecond">1/32</option><option value="eighth-triplet">1/8 Triplet</option>
+                            <option value="sixteenth-triplet">1/16 Triplet</option><option value="dotted-eighth">Dotted 1/8</option>
+                        </select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-octaves">Octaves</label>
+                        <select id="arp-octaves"><option>1</option><option selected>2</option><option>3</option><option>4</option></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-octave-shift">Shift</label>
+                        <select id="arp-octave-shift"><option value="-2">−2</option><option value="-1">−1</option><option value="0" selected>0</option><option value="1">+1</option><option value="2">+2</option></select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Dynamics &amp; Extra Lines</span>
+                </div>
+                <div class="music-tool-grid">
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-gate">Gate (%)</label>
+                        <input type="number" id="arp-gate" min="10" max="100" step="5" value="85">
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="arp-velocity-mode">Velocity</label>
+                        <select id="arp-velocity-mode"><option value="follow" selected>Follow Input</option><option value="fixed">Fixed</option><option value="accent">Accent</option></select>
+                    </div>
+                    <div class="music-tool-row" id="arp-velocity-wrap" hidden>
+                        <label class="music-tool-label" for="arp-velocity">Fixed Value</label>
+                        <input type="number" id="arp-velocity" min="1" max="127" value="100">
+                    </div>
+                    <div class="music-tool-row full">
+                        <span class="music-tool-label">Chord-Tone Lines</span>
+                        <div class="music-tool-checks">
+                            <label class="music-tool-check"><input type="checkbox" id="arp-upper"> Upper</label>
+                            <label class="music-tool-check"><input type="checkbox" id="arp-lower"> Lower</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="music-tool-panel" id="music-panel-voicing" aria-label="Chord voicing settings" hidden>
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Voicing</span>
+                </div>
+                <div class="music-tool-grid">
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="voicing-source-track">Track</label>
+                        <select id="voicing-source-track"></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="voicing-preset">Preset</label>
+                        <select id="voicing-preset">
+                            <option value="basic">Basic</option><option value="close" selected>Close</option><option value="open">Open</option>
+                            <option value="spread">Spread</option><option value="drop2">Drop 2</option><option value="drop3">Drop 3</option>
+                            <option value="shell">Shell</option><option value="rootless">Rootless</option><option value="power">Power</option>
+                            <option value="octave">Octave</option><option value="custom">Custom</option>
+                        </select>
+                    </div>
+                    <div class="music-tool-row full" id="voicing-custom-wrap" hidden>
+                        <label class="music-tool-label" for="voicing-custom">Intervals</label>
+                        <input type="text" id="voicing-custom" value="0, 4, 7" placeholder="e.g. 0, 4, 7, 11">
+                    </div>
+                    <div class="music-tool-row">
+                        <span class="music-tool-label">MIDI Range</span>
+                        <div class="music-tool-range-pair">
+                            <input type="number" id="voicing-lowest" min="0" max="120" value="36" aria-label="Lowest Note (MIDI)">
+                            <span class="music-tool-range-sep">–</span>
+                            <input type="number" id="voicing-highest" min="1" max="127" value="96" aria-label="Highest Note (MIDI)">
+                        </div>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-check"><input type="checkbox" id="voicing-smooth" checked> Smooth voice leading</label>
+                    </div>
+                </div>
+            </div>
+
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Detected Chords</span>
+                    <span class="music-tool-group-sub">Select candidate if needed</span>
+                </div>
+                <div class="music-tool-results" id="voicing-chord-results"><div class="music-tool-empty">Select a source track to analyze chords.</div></div>
+            </div>
+        </section>
+
+        <section class="music-tool-panel" id="music-panel-harmony" aria-label="Automatic harmony settings" hidden>
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Tracks &amp; Key</span>
+                </div>
+                <div class="music-tool-grid">
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="harmony-lead-track">Lead</label>
+                        <select id="harmony-lead-track"></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="harmony-chord-track">Chord Ref</label>
+                        <select id="harmony-chord-track"><option value="">None (Infer from melody)</option></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="harmony-key-mode">Key Mode</label>
+                        <select id="harmony-key-mode"><option value="auto" selected>Auto (Lead + Chords)</option><option value="manual">Manual</option></select>
+                    </div>
+                    <div class="music-tool-row">
+                        <label class="music-tool-label" for="harmony-key">Key</label>
+                        <select id="harmony-key" disabled><option value="auto">Auto detect</option></select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="music-tool-group">
+                <div class="music-tool-group-header">
+                    <span class="music-tool-group-title">Harmony Voices</span>
+                    <span class="music-tool-group-sub">Preferred interval</span>
+                </div>
+                <div class="music-tool-voice-row">
+                    <label class="music-tool-check"><input type="checkbox" id="harmony-upper" checked> Upper</label>
+                    <div class="music-tool-voice-ctrl">
+                        <label class="music-tool-label" for="harmony-upper-interval">Interval</label>
+                        <select id="harmony-upper-interval"><option value="3" selected>3rd</option><option value="6">6th</option><option value="5">5th</option><option value="4">4th</option></select>
+                    </div>
+                </div>
+                <div class="music-tool-voice-row">
+                    <label class="music-tool-check"><input type="checkbox" id="harmony-lower"> Lower</label>
+                    <div class="music-tool-voice-ctrl">
+                        <label class="music-tool-label" for="harmony-lower-interval">Interval</label>
+                        <select id="harmony-lower-interval"><option value="3" selected>3rd</option><option value="6">6th</option><option value="5">5th</option><option value="4">4th</option></select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="music-tool-advanced-wrap">
+                <input type="checkbox" id="harmony-advanced-toggle" class="music-tool-advanced-checkbox">
+                <label for="harmony-advanced-toggle" class="music-tool-advanced-label">Advanced</label>
+                <label for="harmony-advanced-toggle" class="music-tool-advanced-sub">Behavior, Range &amp; Chord Progression</label>
+                <div class="music-tool-advanced-content">
+                    <div class="music-tool-advanced-section">
+                        <div class="music-tool-group-header">
+                            <span class="music-tool-group-title">Behavior &amp; Range</span>
+                        </div>
+                        <div class="music-tool-grid">
+                            <div class="music-tool-row">
+                                <label class="music-tool-label" for="harmony-voice-leading">Voice Leading</label>
+                                <select id="harmony-voice-leading"><option value="smooth" selected>Smooth (Chord-aware)</option><option value="balanced">Balanced</option><option value="independent">Independent</option></select>
+                            </div>
+                            <div class="music-tool-row">
+                                <label class="music-tool-label" for="harmony-velocity">Velocity (%)</label>
+                                <input type="number" id="harmony-velocity" min="10" max="150" value="85" step="5">
+                            </div>
+                            <div class="music-tool-row full">
+                                <label class="music-tool-label" for="harmony-range-mode">Voice Range</label>
+                                <select id="harmony-range-mode"><option value="auto" selected>Auto (Relative to lead)</option><option value="manual">Manual (MIDI range)</option></select>
+                            </div>
+                        </div>
+                        <div id="harmony-manual-range-wrap" class="music-tool-grid" hidden>
+                            <div class="music-tool-row">
+                                <span class="music-tool-label">Upper MIDI</span>
+                                <div class="music-tool-range-pair">
+                                    <input type="number" id="harmony-upper-min" min="0" max="127" value="60" aria-label="Upper Minimum (MIDI)">
+                                    <span class="music-tool-range-sep">–</span>
+                                    <input type="number" id="harmony-upper-max" min="0" max="127" value="88" aria-label="Upper Maximum (MIDI)">
+                                </div>
+                            </div>
+                            <div class="music-tool-row">
+                                <span class="music-tool-label">Lower MIDI</span>
+                                <div class="music-tool-range-pair">
+                                    <input type="number" id="harmony-lower-min" min="0" max="127" value="48" aria-label="Lower Minimum (MIDI)">
+                                    <span class="music-tool-range-sep">–</span>
+                                    <input type="number" id="harmony-lower-max" min="0" max="127" value="76" aria-label="Lower Maximum (MIDI)">
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="music-tool-advanced-section">
+                        <div class="music-tool-group-header">
+                            <span class="music-tool-group-title">Chord Progression</span>
+                            <span class="music-tool-group-sub">Edit uncertain labels</span>
+                        </div>
+                        <div class="music-tool-results" id="harmony-chord-results"><div class="music-tool-empty">Select a reference chord track to analyze its progression.</div></div>
+                    </div>
+                </div>
+            </div>
+            <div id="harmony-key-hint" hidden aria-hidden="true"></div>
+        </section>
+    </div>
+
+    <div class="music-tool-summary" id="music-tool-summary" aria-live="polite">Select a source track and generation settings.</div>
+    <div class="music-tool-footer">
+        <button type="button" class="modal-btn" id="music-tool-cancel">Close</button>
+        <button type="button" class="modal-btn" id="music-tool-preview">Preview</button>
+        <button type="button" class="modal-btn primary" id="music-tool-apply">Generate</button>
+    </div>
 </div>
 
 <div class="modal-overlay" id="controller-randomizer-modal">

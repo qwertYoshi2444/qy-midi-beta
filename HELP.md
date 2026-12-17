@@ -64,6 +64,34 @@ Swing is adjusted independently for each track from 0% to 100%. Choose the note 
 
 > CH10 is reserved for percussion. Melodic tracks use CH1–CH9 and CH11–CH16 in order. When there are more than 15 melodic tracks, channels are reused.
 
+## MIDI Generation Tools
+
+*Create arpeggios, chord voicings and vocal harmonies from existing MIDI notes*
+
+Open a track's context menu and choose **Arpeggiator...**, **Chord Voicing...** or **Auto Harmony...**. The selected notes are used when the source track contains a note selection; otherwise, the entire source track is analyzed. Generated notes are placed on new independent tracks. Source tracks are not modified, and each generation is one Undo operation.
+
+### Arpeggiator
+
+The Arpeggiator groups notes with nearly simultaneous start times into chord groups and repeats their chord tones using a selected pattern. It includes ascending, descending, alternating, outside-in, inside-out, random, Alberti bass, broken-chord and other patterns. Set the octave range, octave shift, step rate, Gate and Velocity behavior. Optional upper and lower lines use only pitch classes present in the input chord and are placed on separate tracks.
+
+### Chord Voicing
+
+Chord Voicing identifies likely chord names from each group of simultaneous notes and shows alternative candidates for manual correction. Choose a preset such as Close, Open, Spread, Drop 2, Drop 3, Shell, Rootless, Power or Octave. The Custom option accepts a comma-separated list of semitone offsets from the detected chord root, allowing voices to be added, removed, duplicated or moved by octaves. Set the lowest and highest MIDI note limits and enable Smooth Voice Leading to reduce movement between successive chords. Custom arrangements are applied to the current generation and are not stored as reusable presets.
+
+### Auto Harmony
+
+Select a lead track and, preferably, a separate chord-reference track. The key estimator combines the lead pitch-class distribution with recognized chord roots, chord qualities and the ending of the chord progression. You can select a key manually when the automatic candidates are ambiguous.
+
+The chord-reference track is analyzed as a sequence of time-bounded block chords. Chords are grouped from near-simultaneous note onsets; a new chord takes precedence over lingering notes from the previous chord, and gaps are not automatically filled. Ambiguous chord candidates are re-ranked using the selected or estimated key and neighboring chord roots, qualities and shared tones. Review the **Chord Progression Analysis** list and correct uncertain chord labels before generating. The reference is most reliable when each chord is entered as a block of simultaneous notes. A bass line or arpeggiated part alone may not provide enough information for confident chord identification.
+
+Enable upper and/or lower harmony independently. The selected 3rd, 6th, 5th or 4th is a preferred interval, not a forced parallel interval. Candidate notes are evaluated against the active chord, estimated or selected key, strong/weak beat position and the lead melody. Passing tones are allowed where their rhythmic and melodic context supports them. The phrase is optimized as a whole for smooth voice leading, common-tone retention, manageable leaps, voice range and avoidance of parallel perfect fifths/octaves. When both voices are enabled, their spacing and crossing are evaluated together. The default behavior targets pop/vocal harmony rather than strict classical four-part writing.
+
+A sustained lead note is split at reference-chord boundaries so its harmony can be reevaluated when the chord changes. If no chord is recognized at a time position, the generator falls back to scale-based candidates. Without a chord-reference track, the result is only a melody-and-key-based estimate; the actual chord function cannot be verified. Generated harmony notes are placed on separate tracks and remain ordinary editable MIDI notes.
+
+### Preview and Apply
+
+Use **Preview** to audition a short portion using the source track's current synthesized sound. Use **Generate** to create the new tracks. Stop playback and recording before previewing or generating. Generated notes remain ordinary editable MIDI notes and are included in the native QYM project and MIDI export.
+
 ## Controller Lane
 
 *Edit note dynamics and channel automation*
