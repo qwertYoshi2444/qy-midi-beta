@@ -28,36 +28,54 @@ export function loadPreferences() {
     return getPreferences();
 }
 
-function sanitizePreferences() {
-    preferences.snap = [384, 96, 48, 24, 12, 6, 4, 0].includes(Number(preferences.snap)) ? Number(preferences.snap) : DEFAULT_PREFERENCES.snap;
-    preferences.defaultVelocity = Math.max(1, Math.min(127, Math.round(Number(preferences.defaultVelocity) || 100)));
-    preferences.defaultNoteDuration = Math.max(1, Math.min(1536, Math.round(Number(preferences.defaultNoteDuration) || 24)));
-    preferences.controllerMode = ['velocity', 'pan', 'pitchBend'].includes(preferences.controllerMode) ? preferences.controllerMode : 'velocity';
-    preferences.controllerLaneHeight = Math.max(80, Math.min(420, Math.round(Number(preferences.controllerLaneHeight) || 126)));
-    preferences.controllerLaneOpen = Boolean(preferences.controllerLaneOpen);
-    preferences.mobilePanelExpanded = Boolean(preferences.mobilePanelExpanded);
-    preferences.playbackRate = Math.max(0.25, Math.min(2, Number(preferences.playbackRate) || 1));
-    preferences.metronomeEnabled = Boolean(preferences.metronomeEnabled);
-    const metronomeVolume = Number(preferences.metronomeVolume ?? DEFAULT_PREFERENCES.metronomeVolume);
-    preferences.metronomeVolume = Math.max(0, Math.min(100, Math.round(Number.isFinite(metronomeVolume) ? metronomeVolume : DEFAULT_PREFERENCES.metronomeVolume)));
-    preferences.countInEnabled = Boolean(preferences.countInEnabled);
+function sanitizePreferences(target = preferences) {
+    target.snap = [384, 96, 48, 24, 12, 6, 4, 0].includes(Number(target.snap)) ? Number(target.snap) : DEFAULT_PREFERENCES.snap;
+    target.defaultVelocity = Math.max(1, Math.min(127, Math.round(Number(target.defaultVelocity) || 100)));
+    target.defaultNoteDuration = Math.max(1, Math.min(1536, Math.round(Number(target.defaultNoteDuration) || 24)));
+    target.controllerMode = ['velocity', 'pan', 'pitchBend'].includes(target.controllerMode) ? target.controllerMode : 'velocity';
+    target.controllerLaneHeight = Math.max(80, Math.min(420, Math.round(Number(target.controllerLaneHeight) || 126)));
+    target.controllerLaneOpen = Boolean(target.controllerLaneOpen);
+    target.mobilePanelExpanded = Boolean(target.mobilePanelExpanded);
+    target.playbackRate = Math.max(0.25, Math.min(2, Number(target.playbackRate) || 1));
+    target.metronomeEnabled = Boolean(target.metronomeEnabled);
+    const metronomeVolume = Number(target.metronomeVolume ?? DEFAULT_PREFERENCES.metronomeVolume);
+    target.metronomeVolume = Math.max(0, Math.min(100, Math.round(Number.isFinite(metronomeVolume) ? metronomeVolume : DEFAULT_PREFERENCES.metronomeVolume)));
+    target.countInEnabled = Boolean(target.countInEnabled);
+}
+
+export function sanitizePreferenceValues(values = {}) {
+    const normalized = { ...DEFAULT_PREFERENCES, ...(values && typeof values === 'object' ? values : {}) };
+    sanitizePreferences(normalized);
+    return normalized;
 }
 
 export function getPreferences() {
     return { ...preferences };
 }
 
-export function updatePreference(key, value) {
-    if (!(key in DEFAULT_PREFERENCES)) return false;
-    preferences[key] = value;
-    sanitizePreferences();
+function persistPreferences() {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
     } catch (error) {
         console.warn('Could not persist preferences.', error);
     }
     window.dispatchEvent(new CustomEvent('qym:preferences-changed', { detail: getPreferences() }));
+}
+
+export function applyPreferences(values) {
+    if (!values || typeof values !== 'object' || Array.isArray(values)) return false;
+    const updates = {};
+    Object.keys(DEFAULT_PREFERENCES).forEach(key => {
+        if (Object.prototype.hasOwnProperty.call(values, key)) updates[key] = values[key];
+    });
+    preferences = sanitizePreferenceValues({ ...preferences, ...updates });
+    persistPreferences();
     return true;
+}
+
+export function updatePreference(key, value) {
+    if (!(key in DEFAULT_PREFERENCES)) return false;
+    return applyPreferences({ [key]: value });
 }
 
 export function resetPreferences() {

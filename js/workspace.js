@@ -5,24 +5,34 @@ const modal = () => document.getElementById('workspace-modal');
 const sidebar = () => document.getElementById('workspace-sidebar');
 const content = () => document.getElementById('workspace-content');
 
-export function openWorkspace({ title, subtitle, groups, initialKey, onSelect, footerNote, footerActions = [] }) {
-    const root = modal();
-    if (!root) return;
-    previousFocus = document.activeElement;
-    activeWorkspace = { groups, selected: initialKey, onSelect, footerActions };
-    document.getElementById('workspace-title').textContent = title;
-    document.getElementById('workspace-subtitle').textContent = subtitle || 'QwertY MIDI Editor';
-    document.getElementById('workspace-footer-note').textContent = footerNote || '';
-    const actions = document.getElementById('workspace-footer-actions');
-    actions.replaceChildren();
-    footerActions.forEach(action => {
+function renderFooterActions(container, actions = []) {
+    if (!container) return;
+    container.replaceChildren();
+    actions.forEach(action => {
         const button = document.createElement('button');
         button.className = `workspace-action${action.primary ? ' primary' : ''}`;
         button.type = 'button';
         button.textContent = action.label;
-        button.addEventListener('click', action.onClick);
-        actions.appendChild(button);
+        if (action.id) button.id = action.id;
+        if (action.disabled) button.disabled = true;
+        button.addEventListener('click', event => action.onClick?.(event));
+        container.appendChild(button);
     });
+}
+
+export function openWorkspace({
+    title, subtitle, groups, initialKey, onSelect,
+    mode = 'default', footerLeftActions = [], footerActions = []
+}) {
+    const root = modal();
+    if (!root) return;
+    previousFocus = document.activeElement;
+    activeWorkspace = { groups, selected: initialKey, onSelect, mode };
+    root.dataset.mode = mode;
+    document.getElementById('workspace-title').textContent = title;
+    document.getElementById('workspace-subtitle').textContent = subtitle || 'QwertY MIDI Editor';
+    renderFooterActions(root.querySelector('.workspace-footer-left'), footerLeftActions);
+    renderFooterActions(document.getElementById('workspace-footer-actions'), footerActions);
     renderWorkspaceNavigation('');
     root.classList.add('show');
     document.body.classList.add('workspace-open');
@@ -81,7 +91,7 @@ function renderWorkspaceNavigation(query) {
         search.focus({ preventScroll: true });
         try { search.setSelectionRange(selectionStart ?? search.value.length, selectionEnd ?? search.value.length); } catch {}
     } else if (navWasFocused) {
-        nav.querySelector(`.workspace-nav-item[data-workspace-key=\"${CSS.escape(activeWorkspace.selected)}\"]`)?.focus({ preventScroll: true });
+        nav.querySelector(`.workspace-nav-item[data-workspace-key="${CSS.escape(activeWorkspace.selected)}"]`)?.focus({ preventScroll: true });
     }
 }
 
@@ -98,7 +108,7 @@ export function navigateWorkspaceItem(key, { clearSearch = false, focusNavigatio
     const search = sidebar()?.querySelector('.workspace-search');
     if (clearSearch && search) search.value = '';
     selectWorkspaceItem(key);
-    if (focusNavigation) sidebar()?.querySelector(`.workspace-nav-item[data-workspace-key=\"${CSS.escape(key)}\"]`)?.focus({ preventScroll: true });
+    if (focusNavigation) sidebar()?.querySelector(`.workspace-nav-item[data-workspace-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
 export function setWorkspaceContent(html) {
@@ -110,6 +120,7 @@ export function closeWorkspace() {
     const root = modal();
     if (!root) return;
     root.classList.remove('show');
+    delete root.dataset.mode;
     document.body.classList.remove('workspace-open');
     activeWorkspace = null;
     previousFocus?.focus?.();
@@ -117,7 +128,6 @@ export function closeWorkspace() {
 
 export function initWorkspaceShell() {
     document.getElementById('workspace-close')?.addEventListener('click', closeWorkspace);
-    document.getElementById('workspace-done')?.addEventListener('click', closeWorkspace);
     modal()?.addEventListener('pointerdown', event => {
         if (event.target === modal()) closeWorkspace();
     });

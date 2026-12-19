@@ -1,5 +1,7 @@
-import { DEFAULT_PREFERENCES, getPreferences, updatePreference, resetPreferences } from './preferences.js';
-import { openWorkspace, setWorkspaceContent } from './workspace.js';
+import { DEFAULT_PREFERENCES, getPreferences, applyPreferences, sanitizePreferenceValues } from './preferences.js';
+import { openWorkspace, setWorkspaceContent, closeWorkspace } from './workspace.js';
+
+let draftPreferences = null;
 
 const GROUPS = [
     { label: 'Editing', items: [
@@ -55,7 +57,8 @@ function renderInterface(prefs) {
 }
 
 function renderCategory(item) {
-    const prefs = getPreferences();
+    if (!draftPreferences) draftPreferences = getPreferences();
+    const prefs = { ...draftPreferences };
     const renderers = { editor: renderEditor, playback: renderPlayback, interface: renderInterface };
     setWorkspaceContent(renderers[item.key](prefs));
     document.querySelectorAll('[data-pref]').forEach(control => {
@@ -66,7 +69,7 @@ function renderCategory(item) {
                 handlePreferenceControl(control);
                 // Reflect sanitized values back into the form (for example after an empty number field).
                 const key = control.dataset.pref;
-                const value = getPreferences()[key];
+                const value = draftPreferences[key];
                 if (value !== undefined) control.value = String(value);
             });
         }
@@ -79,23 +82,47 @@ function handlePreferenceControl(control) {
     if (['defaultVelocity', 'defaultNoteDuration', 'controllerLaneHeight', 'snap', 'metronomeVolume'].includes(key)) value = Number(value);
     if (['controllerLaneOpen', 'mobilePanelExpanded', 'countInEnabled'].includes(key)) value = value === 'true';
     if (key === 'playbackRate') value = Number(value);
-    updatePreference(key, value);
+
+    draftPreferences = sanitizePreferenceValues({ ...draftPreferences, [key]: value });
+    if (control.type !== 'range') control.value = String(draftPreferences[key]);
+    const normalizedValue = draftPreferences[key];
     const valueDisplay = document.querySelector(`[data-value-for="${key}"]`);
-    if (valueDisplay) valueDisplay.textContent = key === 'playbackRate' ? `${Number(value).toFixed(2)}×` : key === 'controllerLaneHeight' ? `${value}px` : key === 'metronomeVolume' ? `${value}%` : String(value);
+    if (valueDisplay) valueDisplay.textContent = key === 'playbackRate'
+        ? `${Number(normalizedValue).toFixed(2)}×`
+        : key === 'controllerLaneHeight' ? `${normalizedValue}px`
+            : key === 'metronomeVolume' ? `${normalizedValue}%` : String(normalizedValue);
+}
+
+function applyDraftPreferences() {
+    if (!draftPreferences) return;
+    if (applyPreferences(draftPreferences)) draftPreferences = getPreferences();
+}
+
+function renderActiveCategory() {
+    const key = document.querySelector('.workspace-nav-item.active')?.dataset.workspaceKey || 'editor';
+    const item = GROUPS.flatMap(group => group.items).find(entry => entry.key === key) || GROUPS[0].items[0];
+    renderCategory(item);
 }
 
 export function openSettings() {
+    draftPreferences = getPreferences();
     openWorkspace({
         title: 'Settings', subtitle: 'QwertY MIDI Editor · Preferences', groups: GROUPS,
-        initialKey: 'editor', onSelect: renderCategory,
-        footerNote: 'Preferences are saved automatically on this device.',
-        footerActions: [
-            { label: 'Restore Defaults', onClick: () => {
+        initialKey: 'editor', onSelect: renderCategory, mode: 'settings',
+        footerLeftActions: [
+            { label: 'Reset to Defaults', onClick: () => {
                 if (!window.confirm('Restore all application preferences to their defaults?')) return;
-                resetPreferences();
-                renderCategory({ key: document.querySelector('.workspace-nav-item.active')?.dataset.workspaceKey || 'editor' });
-            }},
-            { label: 'Done', primary: true, onClick: () => document.getElementById('workspace-close')?.click() }
+                draftPreferences = sanitizePreferenceValues(DEFAULT_PREFERENCES);
+                renderActiveCategory();
+            }}
+        ],
+        footerActions: [
+            { label: 'Cancel', onClick: closeWorkspace },
+            { label: 'Apply', onClick: applyDraftPreferences },
+            { label: 'OK', primary: true, onClick: () => {
+                applyDraftPreferences();
+                closeWorkspace();
+            }}
         ]
     });
 }

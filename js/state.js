@@ -13,6 +13,28 @@ function hslToHex(h, s, l) {
 
 export const MIDI_MELODIC_CHANNELS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
 
+export function getNextAvailableMidiChannel(excludeTrackId = null) {
+    const used = new Set(STATE.tracks.filter(track => track.id !== excludeTrackId && track.linkedTo == null).map(track => Number(track.midiChannel)).filter(Number.isInteger));
+    return MIDI_MELODIC_CHANNELS.find(channel => !used.has(channel)) ?? MIDI_MELODIC_CHANNELS[0];
+}
+
+export function setTrackMidiChannel(trackOrId, channel) {
+    const track = typeof trackOrId === 'object' && trackOrId ? trackOrId : STATE.tracks.find(item => item.id === trackOrId);
+    const value = Number(channel);
+    if (!track || !Number.isInteger(value) || value < 0 || value > 15) return false;
+    if (track.linkedTo != null) return false;
+    const visited = new Set();
+    const apply = target => {
+        if (!target || visited.has(target.id)) return;
+        visited.add(target.id);
+        target.midiChannel = value;
+        target.trackType = value === 9 ? 'drum' : 'melodic';
+        STATE.tracks.filter(item => item.linkedTo === target.id).forEach(apply);
+    };
+    apply(track);
+    return true;
+}
+
 export const TRACK_COLORS_PALETTE =[];
 for (let i = 0; i < 32; i++) {
     const h = Math.floor((i * (360 / 32)) % 360);
@@ -38,6 +60,7 @@ for (let i = 0; i < 8; i++) {
         pitchBendViewRange: 2,
         pitchBendViewCenter: 0,
         trackType: 'melodic',
+        midiChannel: MIDI_MELODIC_CHANNELS[i % MIDI_MELODIC_CHANNELS.length],
         volume: 1.0,
         transpose: 0,
         waveform: 'sawtooth',
@@ -178,25 +201,20 @@ export function syncPitchBendViewState() {
     return track;
 }
 
-/** Return the MIDI 1.0 channel currently assigned to a track.
- * CH10 (zero-based channel 9) is reserved for percussion tracks.
- * Melodic tracks are assigned in visible order and cycle after 15 tracks.
- */
+/** Return the persisted MIDI 1.0 channel assigned to a track. Linked tracks inherit their root channel. */
 export function getTrackMidiChannel(trackOrId) {
-    const track = typeof trackOrId === 'object' && trackOrId !== null
-        ? trackOrId
-        : STATE.tracks.find(t => t.id === trackOrId);
+    let track = typeof trackOrId === 'object' && trackOrId !== null ? trackOrId : STATE.tracks.find(t => t.id === trackOrId);
     if (!track) return MIDI_MELODIC_CHANNELS[0];
-    if (track.trackType === 'drum') return 9;
-    let melodicIndex = 0;
-    for (const current of STATE.tracks) {
-        if (current.trackType === 'drum') continue;
-        if (current.id === track.id) {
-            return MIDI_MELODIC_CHANNELS[melodicIndex % MIDI_MELODIC_CHANNELS.length];
-        }
-        melodicIndex++;
+    const visited = new Set();
+    while (track.linkedTo != null && !visited.has(track.id)) {
+        visited.add(track.id);
+        const parent = STATE.tracks.find(item => item.id === track.linkedTo);
+        if (!parent) break;
+        track = parent;
     }
-    return MIDI_MELODIC_CHANNELS[0];
+    const channel = Number(track.midiChannel);
+    if (Number.isInteger(channel) && channel >= 0 && channel <= 15) return channel;
+    return track.trackType === 'drum' ? 9 : MIDI_MELODIC_CHANNELS[0];
 }
 
 export function getMelodicTrackCount() {
@@ -430,6 +448,7 @@ export function addTrack() {
         pitchBendViewRange: 2,
         pitchBendViewCenter: 0,
         trackType: 'melodic',
+        midiChannel: getNextAvailableMidiChannel(),
         volume: 1.0,
         transpose: 0,
         waveform: 'sawtooth',
@@ -459,6 +478,7 @@ export function duplicateTracks(trackIds) {
             copiedNotes = sourceTrack.notes.map(n => ({ ...n, id: STATE.nextNoteId++, selected: false }));
         }
 
+        const newChannel = sourceTrack.linkedTo != null ? getTrackMidiChannel(sourceTrack) : getNextAvailableMidiChannel();
         const newTrack = {
             id: nextId,
             name: `${sourceTrack.name} (Copy)`,
@@ -470,7 +490,8 @@ export function duplicateTracks(trackIds) {
             pitchBendRange: sourceTrack.pitchBendRange || 2,
             pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
             pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
-            trackType: sourceTrack.trackType || 'melodic',
+            trackType: newChannel === 9 ? 'drum' : 'melodic',
+            midiChannel: newChannel,
             volume: sourceTrack.volume,
             transpose: sourceTrack.transpose,
             waveform: sourceTrack.waveform,
@@ -528,7 +549,8 @@ export function createLinkedTracks(trackIds) {
             pitchBendRange: sourceTrack.pitchBendRange || 2,
             pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
             pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
-            trackType: sourceTrack.trackType || 'melodic', 
+            trackType: sourceTrack.trackType || 'melodic',
+            midiChannel: getTrackMidiChannel(actualSourceTrack),
             volume: sourceTrack.volume,
             transpose: sourceTrack.transpose,
             waveform: sourceTrack.waveform,
@@ -648,7 +670,8 @@ export function separateHarmonies(trackIds) {
                 pitchBendRange: sourceTrack.pitchBendRange || 2,
                 pitchBendViewRange: sourceTrack.pitchBendViewRange || 2,
                 pitchBendViewCenter: Number(sourceTrack.pitchBendViewCenter) || 0,
-                trackType: sourceTrack.trackType || 'melodic',
+                trackType: 'melodic',
+                midiChannel: getNextAvailableMidiChannel(),
                 volume: sourceTrack.volume,
                 transpose: sourceTrack.transpose,
                 waveform: sourceTrack.waveform,
@@ -743,88 +766,46 @@ export function mergeTracks(trackIds) {
     return true;
 }
 
-export function loadParsedMIDI(parsedData, appendMode, overrideBpm, mismatchAction = 'keep') {
+export function loadParsedMIDI(parsedData, appendMode, overrideBpm, treatChannel10AsDrum = true) {
     if (overrideBpm && parsedData.bpm) {
         STATE.bpm = parsedData.bpm;
         const bpmInput = document.getElementById('bpm-input');
         if (bpmInput) bpmInput.value = STATE.bpm;
     }
-
     if (!appendMode) {
-        STATE.tracks = []; 
+        STATE.tracks = [];
         STATE.selectedTrackIds.clear();
         STATE.pitchBendViewTrackId = null;
     }
-
-    const idMap = new Map();
-
+    const nextId = () => STATE.tracks.length ? Math.max(...STATE.tracks.map(track => track.id)) + 1 : 1;
+    const usedColors = () => STATE.tracks.map(track => track.color);
+    const remapChannel10 = new Map();
     parsedData.tracks.forEach((parsedTrack, index) => {
-        const nextId = STATE.tracks.length > 0 ? Math.max(...STATE.tracks.map(t => t.id)) + 1 : 1;
-        idMap.set(index + 1, nextId);
-        
-        const usedColors = STATE.tracks.map(t => t.color);
-        let newColorObj = TRACK_COLORS_PALETTE.find(c => !usedColors.includes(c.fill));
-        if (!newColorObj) newColorObj = TRACK_COLORS_PALETTE[Math.floor(Math.random() * TRACK_COLORS_PALETTE.length)];
-
-        let finalNotes = parsedTrack.notes;
-        let finalLinkedTo = null;
-
-        if (parsedTrack._linkStatus === 'linked') {
-            finalLinkedTo = parsedTrack._linkedToOriginalId;
-            finalNotes = []; 
-        } else if (parsedTrack._linkStatus === 'mismatch') {
-            if (mismatchAction === 'keep') {
-                finalLinkedTo = parsedTrack._linkedToOriginalId;
-                finalNotes = []; 
-            } else {
-                finalLinkedTo = null; 
-                parsedTrack.name += " (Independent)";
+        const id = nextId();
+        let channel = Number.isInteger(parsedTrack._sourceMidiChannel) ? parsedTrack._sourceMidiChannel : MIDI_MELODIC_CHANNELS[Math.min(index, MIDI_MELODIC_CHANNELS.length - 1)];
+        if (channel < 0 || channel > 15) channel = MIDI_MELODIC_CHANNELS[0];
+        if (channel === 9 && !treatChannel10AsDrum) {
+            if (!remapChannel10.has(9)) {
+                const used = new Set([...STATE.tracks.map(track => getTrackMidiChannel(track)), ...parsedData.tracks.map(item => item._sourceMidiChannel).filter(item => Number.isInteger(item) && item !== 9)]);
+                remapChannel10.set(9, MIDI_MELODIC_CHANNELS.find(item => !used.has(item)) ?? MIDI_MELODIC_CHANNELS[0]);
             }
+            channel = remapChannel10.get(9);
         }
-
-        const newNotes = finalNotes.map(n => ({ velocity: 100, ...n, id: STATE.nextNoteId++ }));
-
+        let color = TRACK_COLORS_PALETTE.find(item => !usedColors().includes(item.fill));
+        if (!color) color = TRACK_COLORS_PALETTE[Math.floor(Math.random() * TRACK_COLORS_PALETTE.length)];
+        const notes = (parsedTrack.notes || []).map(note => ({ velocity: 100, ...note, id: STATE.nextNoteId++, selected: false }));
         STATE.tracks.push({
-            id: nextId,
-            name: parsedTrack.name || `MIDI Track ${appendMode ? nextId : (index + 1)}`, 
-            color: newColorObj.fill,
-            borderColor: newColorObj.border,
-            notes: newNotes,
-            panEvents: (parsedTrack._panEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
-            pitchBendEvents: (parsedTrack._pitchBendEvents || []).map(e => ({ ...e, id: STATE.nextAutomationEventId++ })),
-            // MIDI sensitivity remains independent from the editor's display zoom.
-            pitchBendRange: parsedTrack._pitchBendRange ?? 2,
-            pitchBendViewRange: 2,
-            pitchBendViewCenter: 0,
-            trackType: parsedTrack._trackType || 'melodic',
+            id, name: parsedTrack.name || `MIDI Track ${id}`, color: color.fill, borderColor: color.border,
+            notes, panEvents: (parsedTrack._panEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+            pitchBendEvents: (parsedTrack._pitchBendEvents || []).map(event => ({ ...event, id: STATE.nextAutomationEventId++ })),
+            pitchBendRange: parsedTrack._pitchBendRange ?? 2, pitchBendViewRange: 2, pitchBendViewCenter: 0,
+            trackType: channel === 9 ? 'drum' : 'melodic', midiChannel: channel,
             sourceMidiChannel: parsedTrack._sourceMidiChannel ?? null,
-            volume: 1.0,
-            transpose: parsedTrack._transpose || 0, 
-            waveform: 'sawtooth',
-            attack: 0.0001,
-            decay: 0.1,
-            sustain: 0.75,
-            release: 0.005,
-            swing: 0,
-            swingDivision: 16,
-            isMuted: false,
-            isSoloed: false,
-            linkedTo: null, 
-            _tempOriginalLink: finalLinkedTo
+            volume: 1.0, transpose: 0, waveform: 'sawtooth', attack: 0.0001, decay: 0.1, sustain: 0.75, release: 0.005,
+            swing: 0, swingDivision: 16, isMuted: false, isSoloed: false, linkedTo: null
         });
     });
-
-    STATE.tracks.forEach(track => {
-        if (track._tempOriginalLink !== undefined && track._tempOriginalLink !== null) {
-            const mappedId = idMap.get(track._tempOriginalLink);
-            if (mappedId) {
-                track.linkedTo = mappedId;
-            }
-            delete track._tempOriginalLink;
-        }
-    });
-
-    if (STATE.tracks.length > 0 && (!STATE.activeTrackId || !STATE.tracks.find(t => t.id === STATE.activeTrackId))) {
+    if (STATE.tracks.length > 0 && (!STATE.activeTrackId || !STATE.tracks.find(track => track.id === STATE.activeTrackId))) {
         STATE.activeTrackId = STATE.tracks[0].id;
         STATE.selectedTrackIds.clear();
         STATE.selectedTrackIds.add(STATE.activeTrackId);

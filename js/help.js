@@ -1,4 +1,4 @@
-import { openWorkspace, setWorkspaceContent, navigateWorkspaceItem } from './workspace.js';
+import { openWorkspace, setWorkspaceContent, navigateWorkspaceItem, closeWorkspace } from './workspace.js';
 import { renderMarkdown } from './markdown.js';
 
 const HELP_URL = new URL('../HELP.md', import.meta.url);
@@ -154,8 +154,8 @@ function renderLoadError(error) {
         subtitle: 'QwertY MIDI Editor · Documentation',
         groups: [],
         initialKey: null,
-        footerNote: 'Documentation could not be loaded.',
-        footerActions: [{ label: 'Done', primary: true, onClick: () => document.getElementById('workspace-close')?.click() }]
+        mode: 'help',
+        footerActions: [{ label: 'OK', primary: true, onClick: closeWorkspace }]
     });
     setWorkspaceContent(`<div class="workspace-content-inner workspace-help-article"><div class="workspace-help-category">Documentation</div><h2>Help could not be loaded</h2><p>${escapeHtml(error?.message || 'An unexpected error occurred.')}</p><p>Check that <code>HELP.md</code> is present in the application root and that it can be fetched by the browser.</p></div>`);
 }
@@ -171,8 +171,8 @@ export async function openHelp() {
             groups,
             initialKey,
             onSelect: article => renderArticle(article, documentData.articles),
-            footerNote: 'Documentation is generated from HELP.md.',
-            footerActions: [{ label: 'Done', primary: true, onClick: () => document.getElementById('workspace-close')?.click() }]
+            mode: 'help',
+            footerActions: [{ label: 'OK', primary: true, onClick: closeWorkspace }]
         });
     } catch (error) {
         console.error('Help documentation could not be loaded.', error);

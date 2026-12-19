@@ -1,6 +1,7 @@
 import { STATE, getTrackMidiChannel, getChannelAutomationEvents, getAutomationValueAtTick, getPitchBendValueAtTick, getChannelPitchBendRange } from './state.js';
 import { getSwingNoteTiming } from './timing.js';
 import { getPreferences } from './preferences.js';
+import { initDrumSynth, playDrumNote, stopDrumVoice } from './drum-synth.js';
 
 export let audioCtx = null;
 let masterGain = null; 
@@ -20,6 +21,8 @@ let activeNodes =[];
 let scheduledNodes = [];
 let previewState = { pitch: -1, color: null, trackId: null, isPlaying: false };
 const keyboardVoices = new Map();
+const activeDrumVoices = new Map();
+let drumVoiceSequence = 0;
 
 // HTMLMediaElement によるネイティブ・タイムストレッチ再生ノード
 let refAudioElement = null;
@@ -31,18 +34,22 @@ let pulse25Wave = null;
 let pulse12Wave = null;
 let noiseBuffer = null;
 
+let audioResumePromise = null;
+
 export function initAudio() {
     if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (!AudioContextClass) return Promise.resolve(false);
+        audioCtx = new AudioContextClass();
+
         masterGain = audioCtx.createGain();
-        
+
         limiterNode = audioCtx.createDynamicsCompressor();
-        limiterNode.threshold.value = -3.0; 
-        limiterNode.knee.value = 0.0;       
-        limiterNode.ratio.value = 20.0;     
-        limiterNode.attack.value = 0.005;   
-        limiterNode.release.value = 0.050;  
+        limiterNode.threshold.value = -3.0;
+        limiterNode.knee.value = 0.0;
+        limiterNode.ratio.value = 20.0;
+        limiterNode.attack.value = 0.005;
+        limiterNode.release.value = 0.050;
 
         masterGain.connect(limiterNode);
         limiterNode.connect(audioCtx.destination);
@@ -66,10 +73,25 @@ export function initAudio() {
         pulse25Wave = createPulseWave(0.25);
         pulse12Wave = createPulseWave(0.125);
         noiseBuffer = createNoiseBuffer();
+        initDrumSynth(audioCtx, masterGain);
     }
-    if (audioCtx.state === 'suspended') {
-        audioCtx.resume();
+
+    // Calling resume() synchronously from the first trusted pointer/key event is
+    // important on mobile browsers. Return the promise so transport startup can
+    // wait until the context is actually running without requiring another action.
+    if (audioCtx.state !== 'running' && audioCtx.state !== 'closed') {
+        if (!audioResumePromise) {
+            audioResumePromise = audioCtx.resume()
+                .then(() => audioCtx.state === 'running')
+                .catch(error => {
+                    console.warn('AudioContext could not be resumed.', error);
+                    return false;
+                })
+                .finally(() => { audioResumePromise = null; });
+        }
+        return audioResumePromise;
     }
+    return Promise.resolve(audioCtx.state === 'running');
 }
 
 function createPulseWave(duty) {
@@ -156,6 +178,9 @@ export function stopTrackSounds(trackId) {
         if (voice.trackId === trackId) stopKeyboardVoice(keyCode, true);
     }
     const t = audioCtx.currentTime;
+    for (const [voiceId, voice] of Array.from(activeDrumVoices.entries())) {
+        if (voice.trackId === trackId) { stopDrumVoice(voice.bus, 0.02); activeDrumVoices.delete(voiceId); }
+    }
     
     activeNodes = activeNodes.filter(nodeObj => {
         if (nodeObj.trackId === trackId) {
@@ -271,19 +296,37 @@ export function updateReferenceVolume() {
 }
 
 export function playPreview(pitch, trackId) {
-    if (!audioCtx) return;
-    const track = STATE.tracks.find(t => t.id === trackId);
-    if (!isTrackAudible(track)) return;
+    // Also recover contexts that a mobile browser may have suspended again
+    // after backgrounding or an idle period.
+    initAudio();
+    if (!audioCtx || audioCtx.state === 'closed') return;
 
-    if (previewSource && currentPreviewPitch === pitch) return;
+    const track = STATE.tracks.find(t => t.id === trackId);
+    if (!isTrackAudible(track)) {
+        stopPreview(true);
+        return;
+    }
+
+    if (previewSource && currentPreviewPitch === pitch && previewState.trackId === track.id) return;
     stopPreview(true);
+    if (getTrackMidiChannel(track) === 9) {
+        const bus = playDrumNote(pitch, 100, track.volume ?? 1);
+        if (bus) {
+            const voiceId = `preview-${++drumVoiceSequence}`;
+            activeDrumVoices.set(voiceId, { trackId: track.id, bus });
+            setTimeout(() => activeDrumVoices.delete(voiceId), 5100);
+        }
+        currentPreviewPitch = pitch;
+        previewState = { pitch, color: track.color, trackId: track.id, isPlaying: false };
+        return;
+    }
 
     currentPreviewPitch = pitch;
     previewState = { pitch, color: track.color, trackId: track.id, startTime: audioCtx.currentTime, isPlaying: true };
-    
+
     const trackTranspose = track.transpose || 0;
     const actualPitch = Math.max(0, Math.min(127, pitch + STATE.globalTranspose + trackTranspose));
-    
+
     previewGain = audioCtx.createGain();
 
     if (track.waveform === 'noise' && noiseBuffer) {
@@ -306,11 +349,13 @@ export function playPreview(pitch, trackId) {
     const t = audioCtx.currentTime;
     const trackVol = track.volume !== undefined ? track.volume : 1.0;
     const maxVolume = 0.3 * trackVol;
+    const attack = Math.max(0.001, Number(track.attack) || 0.001);
+    const decay = Math.max(0.001, Number(track.decay) || 0.001);
 
     previewGain.gain.setValueAtTime(0, t);
-    previewGain.gain.linearRampToValueAtTime(maxVolume, t + track.attack);
+    previewGain.gain.linearRampToValueAtTime(maxVolume, t + attack);
     const sustainLevel = maxVolume * track.sustain;
-    previewGain.gain.setTargetAtTime(sustainLevel, t + track.attack, track.decay);
+    previewGain.gain.setTargetAtTime(sustainLevel, t + attack, decay);
 
     previewSource.connect(previewGain);
     previewGain.connect(masterGain);
@@ -318,27 +363,33 @@ export function playPreview(pitch, trackId) {
 }
 
 export function stopPreview(immediate = false) {
+    const source = previewSource;
+    const gain = previewGain;
+    const trackId = previewState.trackId;
     previewState.isPlaying = false;
-    
-    if (!previewSource || !previewGain || !audioCtx) return;
 
-    const t = audioCtx.currentTime;
-    previewGain.gain.cancelScheduledValues(t);
-    previewGain.gain.setValueAtTime(previewGain.gain.value, t);
+    if (source && gain && audioCtx && audioCtx.state !== 'closed') {
+        const now = audioCtx.currentTime;
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
 
-    if (immediate) {
-        previewGain.gain.linearRampToValueAtTime(0, t + 0.01);
-        previewSource.stop(t + 0.01);
-    } else {
-        const track = STATE.tracks.find(t => t.id === STATE.activeTrackId);
-        const releaseTime = track ? track.release : 0.1;
-        previewGain.gain.exponentialRampToValueAtTime(0.0001, t + releaseTime);
-        previewSource.stop(t + releaseTime);
+        if (immediate) {
+            gain.gain.linearRampToValueAtTime(0, now + 0.01);
+            source.stop(now + 0.01);
+        } else {
+            // Use the voice's own track, not whichever track happens to be selected
+            // when the pointer is released.
+            const track = STATE.tracks.find(item => item.id === trackId);
+            const releaseTime = Math.max(0.001, Math.min(3, Number(track?.release ?? 0.1) || 0.1));
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + releaseTime);
+            source.stop(now + releaseTime);
+        }
     }
 
     previewSource = null;
     previewGain = null;
     currentPreviewPitch = -1;
+    previewState = { pitch: -1, color: null, trackId: null, isPlaying: false };
 }
 
 /** Start a polyphonic QWERTY keyboard audition voice, keyed by physical KeyboardEvent.code. */
@@ -349,6 +400,14 @@ export function startKeyboardVoice(keyCode, pitch, trackId, velocityValue = 100)
 
     const track = STATE.tracks.find(item => item.id === trackId);
     if (!isTrackAudible(track)) return false;
+    if (getTrackMidiChannel(track) === 9) {
+        const bus = playDrumNote(pitch, velocityValue, track.volume ?? 1);
+        if (!bus) return false;
+        keyboardVoices.set(keyCode, { drum: true, bus, pitch, color: track.color, trackId, startTime: audioCtx.currentTime });
+        const voice = keyboardVoices.get(keyCode);
+        setTimeout(() => { if (keyboardVoices.get(keyCode) === voice) keyboardVoices.delete(keyCode); }, 5100);
+        return true;
+    }
 
     let sourceNode;
     const gain = audioCtx.createGain();
@@ -408,6 +467,10 @@ export function stopKeyboardVoice(keyCode, immediate = false) {
     const voice = keyboardVoices.get(keyCode);
     if (!voice || !audioCtx) return;
     keyboardVoices.delete(keyCode);
+    if (voice.drum) {
+        if (immediate) stopDrumVoice(voice.bus, 0.015);
+        return;
+    }
 
     const now = audioCtx.currentTime;
     const endTime = now + (immediate ? 0.015 : voice.release);
@@ -520,6 +583,9 @@ export function startScheduler() {
 export function stopAllSounds() {
     if (!audioCtx) return;
     // Live QWERTY audition voices are independent from transport playback.
+    stopAllKeyboardVoices(true);
+    for (const voice of activeDrumVoices.values()) stopDrumVoice(voice.bus, 0.02);
+    activeDrumVoices.clear();
     const t = audioCtx.currentTime;
     
     activeNodes.forEach(node => {
@@ -565,6 +631,20 @@ export function scheduleNotes(currentTick, lookaheadTime, secondsPerTick) {
 
         notesToPlay.forEach(note => {
             const compoundId = `${track.id}_${note.id}`;
+            if (getTrackMidiChannel(track) === 9) {
+                const noteStartTick = note.tick;
+                if (noteStartTick >= currentTick && noteStartTick < endTick && !note.muted && !scheduledNoteIds.has(compoundId)) {
+                    const when = audioCtx.currentTime + Math.max(0, (noteStartTick - currentTick) * secondsPerTick);
+                    const bus = playDrumNote(note.pitch, note.velocity ?? 100, track.volume ?? 1, when);
+                    if (bus) {
+                        const voiceId = `${track.id}_${note.id}`;
+                        activeDrumVoices.set(voiceId, { trackId: track.id, bus });
+                        setTimeout(() => activeDrumVoices.delete(voiceId), 5100);
+                    }
+                    scheduledNoteIds.add(compoundId);
+                }
+                return;
+            }
             const swingTiming = getSwingNoteTiming(note, track, STATE.ppq);
             const noteStartTick = swingTiming.startTick;
             const noteEndTick = swingTiming.endTick;

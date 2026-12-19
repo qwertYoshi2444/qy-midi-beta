@@ -37,6 +37,8 @@ let timelineLoopSnapshot = null;
 let timelineTouchTimer = null;
 let timelineTouchStartX = 0;
 let timelineTouchStartY = 0;
+let keyboardPreviewPointerId = null;
+let keyboardPreviewPitch = -1;
 
 function isEditingLocked() {
     const track = STATE.tracks.find(t => t.id === STATE.activeTrackId);
@@ -48,8 +50,11 @@ export function initEvents(gridCvs) {
     canvasTimeline = document.getElementById('timeline-canvas');
     const keyCvs = document.getElementById('keyboard-canvas');
 
-    document.body.addEventListener('pointerdown', initAudio, { once: true });
-    document.body.addEventListener('keydown', initAudio, { once: true });
+    // Capture the first trusted interaction before individual controls handle it.
+    // This lets mobile browsers unlock AudioContext on the same gesture as the
+    // first key/playback action, without an extra setup screen or button.
+    document.addEventListener('pointerdown', initAudio, { capture: true, once: true });
+    document.addEventListener('keydown', initAudio, { capture: true, once: true });
 
     if (canvasGrid) {
         canvasGrid.addEventListener('contextmenu', event => event.preventDefault());
@@ -65,12 +70,47 @@ export function initEvents(gridCvs) {
     window.addEventListener('keydown', onKeyDown);
 
     if (keyCvs) {
-        keyCvs.addEventListener('pointerdown', event => {
-            if (event.button !== 0) return;
+        const getKeyboardPitch = event => {
             const rect = keyCvs.getBoundingClientRect();
-            const pitch = getPitchAtY(event.clientY - rect.top);
-            if (pitch !== -1) playPreview(pitch, STATE.activeTrackId);
+            const inside = event.clientX >= rect.left && event.clientX < rect.right
+                && event.clientY >= rect.top && event.clientY < rect.bottom;
+            if (!inside || rect.height <= 0) return -1;
+            const canvasY = (event.clientY - rect.top) * (keyCvs.height / rect.height);
+            return getPitchAtY(canvasY);
+        };
+
+        keyCvs.addEventListener('pointerdown', event => {
+            if (event.button !== 0 || keyboardPreviewPointerId !== null) return;
+            if (event.pointerType === 'touch') event.preventDefault();
+            const pitch = getKeyboardPitch(event);
+            if (pitch === -1) return;
+
+            keyboardPreviewPointerId = event.pointerId;
+            keyboardPreviewPitch = pitch;
+            keyCvs.setPointerCapture?.(event.pointerId);
+            playPreview(pitch, STATE.activeTrackId);
         });
+
+        keyCvs.addEventListener('pointermove', event => {
+            if (keyboardPreviewPointerId !== event.pointerId) return;
+            if (event.pointerType === 'touch') event.preventDefault();
+            const pitch = getKeyboardPitch(event);
+            if (pitch === keyboardPreviewPitch) return;
+
+            keyboardPreviewPitch = pitch;
+            if (pitch === -1) stopPreview();
+            else playPreview(pitch, STATE.activeTrackId);
+        });
+
+        const endKeyboardPreview = event => {
+            if (keyboardPreviewPointerId !== event.pointerId) return;
+            keyboardPreviewPointerId = null;
+            keyboardPreviewPitch = -1;
+            stopPreview();
+        };
+        keyCvs.addEventListener('pointerup', endKeyboardPreview);
+        keyCvs.addEventListener('pointercancel', endKeyboardPreview);
+        keyCvs.addEventListener('lostpointercapture', endKeyboardPreview);
     }
 
     if (canvasTimeline) {

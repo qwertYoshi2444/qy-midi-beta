@@ -357,16 +357,14 @@ export function parseMIDI(arrayBuffer) {
         const entries = Array.from(channels.values());
         entries.forEach(ch => {
             const channelLabel = entries.length > 1 ? ` (CH${ch.channel + 1})` : '';
-            const drum = ch.channel === 9;
             rawTracks.push({
-                rawName: `${trackName || `MIDI Track ${sourceTrackIndex + 1}`}${drum ? ' (Drums)' : channelLabel}`,
+                rawName: `${trackName || `MIDI Track ${sourceTrackIndex + 1}`}${channelLabel}`,
                 notes: ch.notes.sort((a, b) => a.tick - b.tick || a.pitch - b.pitch),
                 panEvents: ch.panEvents,
                 pitchBendEvents: ch.pitchBendEvents,
                 pitchBendRange: ch.pitchBendRange ?? 2,
                 pitchBendRangeSet: ch.pitchBendRangeSet,
                 sourceMidiChannel: ch.channel,
-                trackType: drum ? 'drum' : 'melodic',
                 idIndex: rawTracks.length + 1
             });
         });
@@ -375,8 +373,8 @@ export function parseMIDI(arrayBuffer) {
     // In MIDI 1.0, controller streams belong to the channel, not to an
     // individual track. If the same source channel is spread over several
     // SMF tracks, consolidate its automation and copy it to each note-bearing
-    // editor track. This preserves the sound after this editor reassigns
-    // melodic channels according to its visible track order.
+    // editor track. The source MIDI channel is retained as the initial channel
+    // assignment, so channel-wide automation remains attached to that channel.
     const channelAutomation = new Map();
     rawTracks.forEach(track => {
         const channel = track.sourceMidiChannel;
@@ -417,58 +415,13 @@ export function parseMIDI(arrayBuffer) {
         normalizedRawTracks.push(track);
     });
 
-    const processedTracks = [];
-    const linkRegex = /^\[L:(\d+),T:([+-]?\d+)\]\s*(.*)$/;
-    normalizedRawTracks.forEach(rt => {
-        let finalName = rt.rawName;
-        let linkedToId = null;
-        let transposeVal = 0;
-        let notesToKeep = rt.notes;
-        let linkStatus = 'standard';
-        const match = rt.rawName.match(linkRegex);
-        if (match) {
-            const targetSrcId = parseInt(match[1], 10);
-            const tVal = parseInt(match[2], 10);
-            const cleanName = match[3];
-            const sourceTrack = processedTracks.find(pt => pt.originalId === targetSrcId);
-            if (sourceTrack) {
-                const srcNotes = sourceTrack.notes;
-                const loadedNotes = rt.notes;
-                let isMatch = srcNotes.length === loadedNotes.length;
-                if (isMatch) {
-                    for (const srcNote of srcNotes) {
-                        const loaded = loadedNotes.find(n => Math.abs(n.tick - srcNote.tick) < 2 && n.pitch - tVal === srcNote.pitch);
-                        if (!loaded || Math.abs(loaded.duration - srcNote.duration) > 2) { isMatch = false; break; }
-                    }
-                }
-                linkedToId = targetSrcId;
-                transposeVal = tVal;
-                finalName = cleanName;
-                if (!isMatch) {
-                    linkStatus = 'mismatch';
-                    notesToKeep = rt.notes;
-                } else {
-                    linkStatus = 'linked';
-                    notesToKeep = [];
-                }
-            } else {
-                finalName = cleanName;
-            }
-        }
-        processedTracks.push({ ...rt, name: finalName, notes: notesToKeep, linkedToId, transpose: transposeVal, originalId: rt.idIndex, linkStatus });
-    });
-
-    const finalTracks = processedTracks.map(track => ({
-        name: track.name,
+    const finalTracks = normalizedRawTracks.map(track => ({
+        name: track.rawName || `MIDI Track ${track.idIndex + 1}`,
         notes: track.notes,
-        _linkedToOriginalId: track.linkedToId,
-        _transpose: track.transpose,
-        _linkStatus: track.linkStatus,
         _panEvents: track.panEvents,
         _pitchBendEvents: track.pitchBendEvents,
         _pitchBendRange: track.pitchBendRange,
-        _sourceMidiChannel: track.sourceMidiChannel,
-        _trackType: track.trackType
+        _sourceMidiChannel: track.sourceMidiChannel
     }));
     return { bpm: resultBpm, tracks: finalTracks, format };
 }

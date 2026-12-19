@@ -1,4 +1,4 @@
-import { STATE, TRACK_COLORS_PALETTE, saveHistory } from './state.js';
+import { STATE, TRACK_COLORS_PALETTE, saveHistory, MIDI_MELODIC_CHANNELS } from './state.js';
 import { renderAll } from './renderer.js';
 import { startKeyboardVoice, stopKeyboardVoice } from './audio-engine.js';
 import { CHORD_TEMPLATES, detectChord } from './chord-theory.js';
@@ -377,7 +377,7 @@ function makeTrackColor(index, usedColors = new Set(STATE.tracks.map(track => tr
     return TRACK_COLORS_PALETTE.find(color => !usedColors.has(color.fill)) || TRACK_COLORS_PALETTE[index % TRACK_COLORS_PALETTE.length];
 }
 
-function makeGeneratedTrack(name, notes, sourceTrack, id, colorIndex, usedColors) {
+function makeGeneratedTrack(name, notes, sourceTrack, id, colorIndex, usedColors, midiChannel) {
     const color = makeTrackColor(colorIndex, usedColors);
     usedColors.add(color.fill);
     return {
@@ -400,6 +400,7 @@ function makeGeneratedTrack(name, notes, sourceTrack, id, colorIndex, usedColors
         pitchBendViewRange: 2,
         pitchBendViewCenter: 0,
         trackType: 'melodic',
+        midiChannel,
         volume: sourceTrack?.volume ?? 1,
         transpose: 0,
         waveform: sourceTrack?.waveform || 'sawtooth',
@@ -423,7 +424,12 @@ function applyGeneratedTracks(definitions, sourceTrack) {
     }
     const firstId = STATE.tracks.length ? Math.max(...STATE.tracks.map(track => track.id)) + 1 : 1;
     const usedColors = new Set(STATE.tracks.map(track => track.color));
-    const created = nonEmpty.map((definition, index) => makeGeneratedTrack(definition.name, definition.notes, sourceTrack, firstId + index, index, usedColors));
+    const usedChannels = new Set(STATE.tracks.filter(track => track.linkedTo == null).map(track => Number(track.midiChannel)).filter(Number.isInteger));
+    const created = nonEmpty.map((definition, index) => {
+        const channel = MIDI_MELODIC_CHANNELS.find(value => !usedChannels.has(value)) ?? MIDI_MELODIC_CHANNELS[0];
+        usedChannels.add(channel);
+        return makeGeneratedTrack(definition.name, definition.notes, sourceTrack, firstId + index, index, usedColors, channel);
+    });
     STATE.tracks.push(...created);
     STATE.selectedTrackIds.clear();
     created.forEach(track => STATE.selectedTrackIds.add(track.id));

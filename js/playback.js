@@ -5,6 +5,7 @@ import { audioCtx, initAudio, startScheduler, stopAllSounds, scheduleNotes, play
 let animationId = null;
 let playbackStartTime = 0;
 let playbackStartTick = 0;
+let playbackStartToken = 0;
 
 const ICON_PLAY = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>`;
 const ICON_STOP = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h12v12H6z"/></svg>`;
@@ -20,16 +21,40 @@ function updatePlaybackButton(isPlaying) {
 
 export function startPlayback() {
     if (STATE.isPlaying) return true;
-    initAudio();
-    if (!audioCtx) return false;
+    const token = ++playbackStartToken;
+    const audioReady = initAudio();
+    if (!audioCtx || audioCtx.state === 'closed') return false;
 
+    // Mark transport active immediately so recording and repeated transport input
+    // keep their existing synchronous contract. On mobile, defer scheduling until
+    // the AudioContext resume promise confirms that audio time can advance.
     STATE.isPlaying = true;
     updatePlaybackButton(true);
-    startScheduler();
-    playReferenceAudio(STATE.playheadTick);
     playbackStartTime = audioCtx.currentTime;
     playbackStartTick = STATE.playheadTick;
-    animationId = requestAnimationFrame(playbackLoop);
+
+    const activateTransport = () => {
+        if (token !== playbackStartToken || !STATE.isPlaying || !audioCtx || audioCtx.state !== 'running') return;
+        playbackStartTime = audioCtx.currentTime;
+        playbackStartTick = STATE.playheadTick;
+        startScheduler();
+        playReferenceAudio(STATE.playheadTick);
+        if (animationId !== null) cancelAnimationFrame(animationId);
+        animationId = requestAnimationFrame(playbackLoop);
+    };
+
+    if (audioCtx.state === 'running') {
+        activateTransport();
+    } else {
+        Promise.resolve(audioReady).then(isRunning => {
+            if (token !== playbackStartToken || !STATE.isPlaying) return;
+            if (isRunning && audioCtx?.state === 'running') activateTransport();
+            else stopPlayback(true);
+        }).catch(error => {
+            console.warn('Playback could not resume the audio context.', error);
+            if (token === playbackStartToken) stopPlayback(true);
+        });
+    }
     return true;
 }
 
@@ -123,6 +148,7 @@ export function stopPlayback(force = false) {
     if (!STATE.isPlaying) return false;
     if (STATE.isRecording && !force) return false;
 
+    playbackStartToken++;
     STATE.playheadTick = getCurrentPlaybackTick();
     STATE.isPlaying = false;
     updatePlaybackButton(false);

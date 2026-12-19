@@ -442,18 +442,26 @@ function hideInterpolationMenu() {
     interpolationMenuTarget = null;
 }
 
-function openInterpolationMenu(hit, clientX, clientY) {
+function openInterpolationMenu(hit, mode = 'pitchBend', clientX = 0, clientY = 0, { showDelete = false } = {}) {
     if (!interpolationMenu || !hit) return;
     const owner = STATE.tracks.find(track => track.id === hit.trackId);
-    const event = owner?.pitchBendEvents?.find(item => item.id === hit.id);
+    const field = modeField(mode);
+    const event = owner?.[field]?.find(item => item.id === hit.id);
     if (!event) return;
 
-    interpolationMenuTarget = { trackId: hit.trackId, eventId: hit.id };
-    interpolationMenu.querySelectorAll('[data-interpolation]').forEach(button => {
+    interpolationMenuTarget = { trackId: hit.trackId, eventId: hit.id, tick: event.tick, mode };
+    const interpolationButtons = interpolationMenu.querySelectorAll('[data-interpolation]');
+    interpolationButtons.forEach(button => {
+        button.hidden = mode !== 'pitchBend';
         const selected = (event.interpolation === 'linear' ? 'linear' : 'step') === button.dataset.interpolation;
         button.classList.toggle('selected', selected);
         button.setAttribute('aria-checked', String(selected));
     });
+    const separator = interpolationMenu.querySelector('[data-menu-separator]');
+    if (separator) separator.hidden = mode !== 'pitchBend' || !showDelete;
+    const deleteButton = interpolationMenu.querySelector('[data-automation-delete]');
+    if (deleteButton) deleteButton.hidden = !showDelete;
+    interpolationMenu.setAttribute('aria-label', mode === 'pan' ? 'Pan event actions' : 'Pitch Bend event actions');
 
     interpolationMenu.hidden = false;
     const rect = interpolationMenu.getBoundingClientRect();
@@ -461,6 +469,34 @@ function openInterpolationMenu(hit, clientX, clientY) {
     const top = Math.max(8, Math.min(window.innerHeight - rect.height - 8, clientY + 10));
     interpolationMenu.style.left = `${left}px`;
     interpolationMenu.style.top = `${top}px`;
+}
+
+function deleteAutomationPoint(target) {
+    if (!target || !['pan', 'pitchBend'].includes(target.mode)) return false;
+    const owner = STATE.tracks.find(track => track.id === target.trackId);
+    const field = modeField(target.mode);
+    const sourceEvent = owner?.[field]?.find(item => item.id === target.eventId);
+    const tick = sourceEvent?.tick ?? target.tick;
+    if (!owner || !Number.isFinite(Number(tick))) return false;
+
+    const channel = getTrackMidiChannel(owner);
+    let removed = false;
+    STATE.tracks.forEach(track => {
+        if (getTrackMidiChannel(track) !== channel) return;
+        const events = track[field] || [];
+        const remaining = events.filter(item => item.tick !== tick);
+        if (remaining.length !== events.length) {
+            track[field] = remaining;
+            removed = true;
+        }
+    });
+
+    if (!removed) return false;
+    saveHistory(target.mode === 'pan' ? 'Delete Pan Event' : 'Delete Pitch Bend Event');
+    if (target.mode === 'pitchBend') refreshActivePitchBends();
+    setControllerHoverTarget(null);
+    renderAll();
+    return true;
 }
 
 function applyInterpolationMode(mode) {
@@ -733,22 +769,7 @@ function onPointerDown(event) {
     if (event.button === 2) {
         if (mode === 'velocity') return;
         const hit = getAutomationHit(x, y, mode);
-        if (hit) {
-            const owner = STATE.tracks.find(t => t.id === hit.trackId);
-            if (owner) {
-                const channel = getTrackMidiChannel(owner);
-                const field = modeField(mode);
-                STATE.tracks.forEach(track => {
-                    if (getTrackMidiChannel(track) === channel) {
-                        track[field] = (track[field] || []).filter(item => item.tick !== hit.tick);
-                    }
-                });
-                saveHistory(mode === 'pan' ? 'Delete Pan Event' : 'Delete Pitch Bend Event');
-                if (mode === 'pitchBend') refreshActivePitchBends();
-                setControllerHoverTarget(null);
-                renderAll();
-            }
-        }
+        if (hit) deleteAutomationPoint({ ...hit, mode });
         return;
     }
 
@@ -777,18 +798,18 @@ function onPointerDown(event) {
         if (hit) {
             setControllerHoverTarget(hit);
             dragState = { kind: mode, eventId: hit.id, trackId: hit.trackId, startX: x, startY: y, changed: false, pointerId: event.pointerId };
-            if (mode === 'pitchBend') {
+            if (event.pointerType === 'touch' && (mode === 'pitchBend' || mode === 'pan')) {
                 longPressStart = { x: event.clientX, y: event.clientY, hit, pointerId: event.pointerId };
                 longPressTimer = setTimeout(() => {
-                    if (dragState?.pointerId === event.pointerId && dragState.kind === 'pitchBend' && !dragState.changed) {
+                    if (dragState?.pointerId === event.pointerId && dragState.kind === mode && !dragState.changed) {
                         const menuX = longPressStart?.x ?? event.clientX;
                         const menuY = longPressStart?.y ?? event.clientY;
                         dragState = null;
                         clearLongPressTimer();
 
                         // Release capture before showing the menu. Otherwise a
-                        // later touch on Step/Linear can still be retargeted to
-                        // this canvas and run the new-point creation path.
+                        // later tap on a menu item can still be retargeted to
+                        // this canvas and run the point-creation path.
                         try {
                             if (canvas?.hasPointerCapture?.(event.pointerId)) {
                                 canvas.releasePointerCapture(event.pointerId);
@@ -800,7 +821,7 @@ function onPointerDown(event) {
                             controllerTouchSnapshot = null;
                             controllerPinchState = null;
                         }
-                        openInterpolationMenu(hit, menuX, menuY);
+                        openInterpolationMenu(hit, mode, menuX, menuY, { showDelete: true });
                         return;
                     }
                     clearLongPressTimer();
@@ -947,7 +968,7 @@ function onPointerUp(event) {
             const now = Date.now();
             const previous = lastInterpolationClick;
             if (previous && previous.id === hit.id && previous.trackId === hit.trackId && now - previous.time <= 420) {
-                openInterpolationMenu(hit, event.clientX, event.clientY);
+                openInterpolationMenu(hit, 'pitchBend', event.clientX, event.clientY);
                 lastInterpolationClick = null;
             } else {
                 lastInterpolationClick = { id: hit.id, trackId: hit.trackId, time: now };
@@ -1010,7 +1031,7 @@ export function initControllerEvents(controllerCanvas, selectionCanvas = null) {
             const hit = getAutomationHit(x, y, 'pitchBend');
             if (hit) {
                 event.preventDefault();
-                openInterpolationMenu(hit, event.clientX, event.clientY);
+                openInterpolationMenu(hit, 'pitchBend', event.clientX, event.clientY);
             }
         });
         canvas.addEventListener('pointerleave', event => {
@@ -1170,6 +1191,12 @@ export function setupControllerUI() {
             event.stopPropagation();
             applyInterpolationMode(button.dataset.interpolation);
         });
+    });
+    interpolationMenu?.querySelector('[data-automation-delete]')?.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        deleteAutomationPoint(interpolationMenuTarget);
+        hideInterpolationMenu();
     });
     document.addEventListener('pointerdown', event => {
         if (!interpolationMenu || interpolationMenu.hidden || interpolationMenu.contains(event.target)) return;

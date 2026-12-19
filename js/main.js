@@ -1,7 +1,7 @@
-import { STATE, clearSelection, addTrack, duplicateTracks, createLinkedTracks, deleteTracks, separateHarmonies, mergeTracks, TRACK_COLORS_PALETTE, loadParsedMIDI, getMaxTick, initHistory, performUndo, performRedo, saveHistory, getSelectedNotes, deleteSelectedNotes, getTrackMidiChannel, getMelodicTrackCount, MIDI_MELODIC_CHANNELS } from './state.js';
+import { STATE, clearSelection, addTrack, duplicateTracks, createLinkedTracks, deleteTracks, separateHarmonies, mergeTracks, TRACK_COLORS_PALETTE, loadParsedMIDI, getMaxTick, initHistory, performUndo, performRedo, saveHistory, getSelectedNotes, deleteSelectedNotes, getTrackMidiChannel, getMelodicTrackCount, MIDI_MELODIC_CHANNELS, setTrackMidiChannel } from './state.js';
 import { initRenderer, renderAll, startLerpAnimation } from './renderer.js';
 import { initEvents, shiftPitch } from './events.js';
-import { updateReferenceVolume, loadReferenceAudio, updateMasterVolume, updateMetronomeVolume, syncMetronomePlaybackEnabled, stopAllSounds, startScheduler, playReferenceAudio, stopReferenceAudio, evaluateMuteSolo, updateReferencePlaybackParams } from './audio-engine.js';
+import { updateReferenceVolume, loadReferenceAudio, updateMasterVolume, updateMetronomeVolume, syncMetronomePlaybackEnabled, stopAllSounds, stopTrackSounds, startScheduler, playReferenceAudio, stopReferenceAudio, evaluateMuteSolo, updateReferencePlaybackParams } from './audio-engine.js';
 import { exportToMIDI, parseMIDI } from './midi-io.js';
 import { copyNotes, cutNotes, pasteNotes } from './clipboard.js';
 import { rewindToStart } from './playback.js';
@@ -635,36 +635,10 @@ function setupToolbar() {
                 pendingMidiData = parseMIDI(arrayBuffer);
                 
                 const validTracks = pendingMidiData.tracks.length;
-                let linkedCount = 0;
-                let mismatchCount = 0;
-                
-                pendingMidiData.tracks.forEach(t => {
-                    if (t._linkStatus === 'linked') linkedCount++;
-                    if (t._linkStatus === 'mismatch') mismatchCount++;
-                });
-
                 const titleEl = document.getElementById('midi-info-title');
                 if (titleEl) titleEl.textContent = file.name;
-
                 const textEl = document.getElementById('midi-info-text');
-                if (textEl) {
-                    if (titleEl) {
-                        textEl.innerHTML = `Tracks: ${validTracks} (Standard: ${validTracks - linkedCount - mismatchCount}, Linked: ${linkedCount})`;
-                    } else {
-                        textEl.textContent = `Loaded: ${file.name} (${validTracks} tracks)`;
-                    }
-                }
-
-                const warningPanel = document.getElementById('midi-mismatch-warning');
-                if (warningPanel) {
-                    if (mismatchCount > 0) {
-                        warningPanel.style.display = 'block';
-                        const msgEl = warningPanel.querySelector('.mismatch-count-msg');
-                        if (msgEl) msgEl.textContent = `${mismatchCount} track(s) have link data, but their notes do not match the source.`;
-                    } else {
-                        warningPanel.style.display = 'none';
-                    }
-                }
+                if (textEl) textEl.textContent = `Tracks: ${validTracks}`;
 
                 const modal = document.getElementById('midi-load-modal');
                 if (modal) modal.classList.add('show');
@@ -894,7 +868,11 @@ function setupRefSettingsModal() {
 }
 
 let draggedTrackItem = null;
+let draggedTrackItems = [];
+let dragPlaceholder = null;
 let dragGhost = null;
+let dragMode = null;
+let dragParentId = null;
 let dragStartY = 0;
 let dragScrollInterval = null;
 let longPressTimeout = null;
@@ -1065,25 +1043,66 @@ export function setupTrackPanel() {
         const startDrag = clientY => {
             if (draggedTrackItem) return;
 
+            const sourceTrack = STATE.tracks.find(track => track.id === currentTrackId);
+            if (!sourceTrack) return;
+
+            dragMode = sourceTrack.linkedTo === null ? 'parent' : 'child';
+            dragParentId = dragMode === 'parent' ? sourceTrack.id : sourceTrack.linkedTo;
+            const movingIds = dragMode === 'parent'
+                ? new Set([sourceTrack.id, ...STATE.tracks.filter(track => track.linkedTo === sourceTrack.id).map(track => track.id)])
+                : new Set([sourceTrack.id]);
+
+            const allTrackItems = Array.from(trackList.children)
+                .filter(element => element.classList.contains('track-item'));
+            draggedTrackItems = allTrackItems.filter(element => movingIds.has(Number(element.dataset.trackId)));
+            if (!draggedTrackItems.length) {
+                dragMode = null;
+                dragParentId = null;
+                return;
+            }
+
             draggedTrackItem = itemDiv;
             dragStartY = clientY;
             dragCurrentMouseY = clientY;
-            
-            dragGhost = itemDiv.cloneNode(true);
-            dragGhost.classList.add('dragging');
-            dragGhost.style.position = 'absolute';
-            dragGhost.style.width = `${itemDiv.offsetWidth}px`;
-            dragGhost.style.pointerEvents = 'none';
-            
+
             const listRect = trackList.getBoundingClientRect();
-            const itemRect = itemDiv.getBoundingClientRect();
-            dragGhost.style.top = `${itemRect.top - listRect.top + trackList.scrollTop}px`;
-            dragGhost.style.left = `0px`;
-            
+            const firstRect = draggedTrackItems[0].getBoundingClientRect();
+            const totalHeight = draggedTrackItems.reduce((sum, element) => sum + element.offsetHeight, 0);
+
+            dragPlaceholder = document.createElement('div');
+            dragPlaceholder.className = 'track-reorder-placeholder';
+            dragPlaceholder.style.height = `${totalHeight}px`;
+            dragPlaceholder.style.flex = `0 0 ${totalHeight}px`;
+            dragPlaceholder.style.boxSizing = 'border-box';
+            dragPlaceholder.style.margin = '0';
+            dragPlaceholder.style.border = '1px dashed var(--accent)';
+            dragPlaceholder.style.borderRadius = '4px';
+            dragPlaceholder.style.background = 'rgba(255, 170, 102, 0.07)';
+            trackList.insertBefore(dragPlaceholder, draggedTrackItems[0]);
+            draggedTrackItems.forEach(element => element.remove());
+
+            dragGhost = document.createElement('div');
+            dragGhost.className = 'track-reorder-ghost';
+            dragGhost.style.position = 'absolute';
+            dragGhost.style.left = '0px';
+            dragGhost.style.top = `${firstRect.top - listRect.top + trackList.scrollTop}px`;
+            dragGhost.style.width = `${trackList.clientWidth}px`;
+            dragGhost.style.display = 'flex';
+            dragGhost.style.flexDirection = 'column';
+            dragGhost.style.pointerEvents = 'none';
+            dragGhost.style.zIndex = '3001';
+            dragGhost.style.opacity = '0.96';
+            dragGhost.style.filter = 'drop-shadow(0 5px 10px rgba(0,0,0,0.45))';
+            draggedTrackItems.forEach(element => {
+                const clone = element.cloneNode(true);
+                clone.classList.add('dragging');
+                clone.style.width = '100%';
+                clone.style.boxSizing = 'border-box';
+                dragGhost.appendChild(clone);
+            });
             trackList.appendChild(dragGhost);
-            itemDiv.style.opacity = '0.3';
             document.body.style.cursor = 'grabbing';
-            
+
             startDragScrollLoop();
         };
 
@@ -1207,36 +1226,60 @@ export function setupTrackPanel() {
 }
 
 function handleDragMove(clientY) {
-    if (!dragGhost || !draggedTrackItem) return;
+    if (!dragGhost || !draggedTrackItem || !dragPlaceholder) return;
 
     const trackList = document.getElementById('track-list');
     const listRect = trackList.getBoundingClientRect();
-    
-    let newTop = clientY - listRect.top + trackList.scrollTop - (dragGhost.offsetHeight / 2);
+    const mouseY = clientY - listRect.top + trackList.scrollTop;
+    const newTop = mouseY - (dragGhost.offsetHeight / 2);
     dragGhost.style.top = `${newTop}px`;
 
-    const items = Array.from(trackList.querySelectorAll('.track-item:not(.dragging)'));
-    const mouseY = clientY - listRect.top + trackList.scrollTop;
+    const remainingItems = Array.from(trackList.children)
+        .filter(element => element.classList.contains('track-item') && !element.classList.contains('dragging'));
 
-    let targetItem = null;
-    for (let item of items) {
-        const itemTop = item.offsetTop;
-        const itemBottom = itemTop + item.offsetHeight;
-        if (mouseY > itemTop && mouseY < itemBottom) {
-            targetItem = item;
-            break;
-        }
+    if (dragMode === 'child') {
+        // A linked child may only be placed relative to another child of the
+        // exact same parent. Hovering over the parent or another group is ignored.
+        const siblings = remainingItems.filter(element => {
+            const track = STATE.tracks.find(item => item.id === Number(element.dataset.trackId));
+            return track?.linkedTo === dragParentId;
+        });
+        const targetItem = siblings.find(element => {
+            const top = element.offsetTop;
+            return mouseY >= top && mouseY <= top + element.offsetHeight;
+        });
+        if (!targetItem) return;
+
+        const insertAfter = mouseY >= targetItem.offsetTop + targetItem.offsetHeight / 2;
+        const anchor = insertAfter ? targetItem.nextElementSibling : targetItem;
+        trackList.insertBefore(dragPlaceholder, anchor || dragGhost);
+        return;
     }
 
-    if (targetItem && targetItem !== draggedTrackItem) {
-        const itemTop = targetItem.offsetTop;
-        const itemHeight = targetItem.offsetHeight;
-        
-        if (mouseY < itemTop + itemHeight / 2) {
-            trackList.insertBefore(draggedTrackItem, targetItem);
-        } else {
-            trackList.insertBefore(draggedTrackItem, targetItem.nextSibling);
-        }
+    if (dragMode !== 'parent') return;
+
+    // Treat every remaining parent and its linked children as one drop target.
+    const groups = new Map();
+    remainingItems.forEach(element => {
+        const track = STATE.tracks.find(item => item.id === Number(element.dataset.trackId));
+        if (!track) return;
+        const rootId = track.linkedTo === null ? track.id : track.linkedTo;
+        if (rootId === dragParentId) return;
+        if (!groups.has(rootId)) groups.set(rootId, []);
+        groups.get(rootId).push(element);
+    });
+
+    for (const groupItems of groups.values()) {
+        const top = Math.min(...groupItems.map(element => element.offsetTop));
+        const bottom = Math.max(...groupItems.map(element => element.offsetTop + element.offsetHeight));
+        if (mouseY < top || mouseY > bottom) continue;
+
+        const insertBeforeGroup = mouseY < top + (bottom - top) / 2;
+        const anchor = insertBeforeGroup
+            ? groupItems[0]
+            : groupItems[groupItems.length - 1].nextElementSibling;
+        trackList.insertBefore(dragPlaceholder, anchor || dragGhost);
+        break;
     }
 }
 
@@ -1244,49 +1287,50 @@ function stopDrag(cancelled = false) {
     if (longPressTimeout) clearTimeout(longPressTimeout);
     longPressTimeout = null;
     trackReorderPointerId = null;
+
     if (!draggedTrackItem) return;
 
     const trackList = document.getElementById('track-list');
-    
     if (dragScrollInterval) {
         cancelAnimationFrame(dragScrollInterval);
         dragScrollInterval = null;
     }
 
-    const newTracksArray = [];
-    if (!cancelled) {
-        const items = trackList.querySelectorAll('.track-item:not(.dragging)');
-        items.forEach(item => {
-            const id = parseInt(item.dataset.trackId, 10);
-            const trackObj = STATE.tracks.find(t => t.id === id);
-            if (trackObj) newTracksArray.push(trackObj);
-        });
-    }
+    if (!cancelled && dragPlaceholder?.parentNode === trackList) {
+        // Reinsert the dragged block at the placeholder before deriving the
+        // canonical state order from the visible list.
+        draggedTrackItems.forEach(element => trackList.insertBefore(element, dragPlaceholder));
+        dragPlaceholder.remove();
+        dragPlaceholder = null;
 
-    let orderChanged = false;
-    if (!cancelled && newTracksArray.length === STATE.tracks.length) {
-        for (let i = 0; i < STATE.tracks.length; i++) {
-            if (STATE.tracks[i].id !== newTracksArray[i].id) {
-                orderChanged = true;
-                break;
-            }
+        const orderedIds = Array.from(trackList.children)
+            .filter(element => element.classList.contains('track-item') && !element.classList.contains('dragging'))
+            .map(element => Number(element.dataset.trackId));
+        const newTracksArray = orderedIds
+            .map(id => STATE.tracks.find(track => track.id === id))
+            .filter(Boolean);
+
+        let orderChanged = newTracksArray.length === STATE.tracks.length
+            && newTracksArray.some((track, index) => STATE.tracks[index]?.id !== track.id);
+        if (orderChanged && newTracksArray.length === STATE.tracks.length) {
+            STATE.tracks = newTracksArray;
+            saveHistory('Reorder Tracks');
+            renderAll();
         }
-        STATE.tracks = newTracksArray;
     }
 
-    if (orderChanged) {
-        saveHistory("Reorder Tracks");
-        renderAll();
-    }
-
-    if (dragGhost) {
-        dragGhost.remove();
-        dragGhost = null;
-    }
-    draggedTrackItem.style.opacity = '1';
+    dragGhost?.remove();
+    dragPlaceholder?.remove();
+    dragGhost = null;
+    dragPlaceholder = null;
     draggedTrackItem = null;
+    draggedTrackItems = [];
+    dragMode = null;
+    dragParentId = null;
     document.body.style.cursor = 'default';
 
+    // Rebuild from STATE in both success and cancellation paths. This also
+    // restores the original order if an invalid drop or pointer cancellation occurs.
     setupTrackPanel();
 }
 
@@ -1341,12 +1385,14 @@ function startDragScrollLoop() {
 
 function showTrackMenu(e, trackId) {
     const menu = document.getElementById('track-context-menu');
-    const rect = e.target.getBoundingClientRect();
-    
-    menu.style.top = `${rect.bottom}px`;
-    menu.style.left = `${Math.max(10, rect.left - 130)}px`; 
-    menu.classList.add('show');
+    const trigger = e.currentTarget || e.target.closest('.menu-btn') || e.target;
+    const triggerRect = trigger.getBoundingClientRect();
 
+    // Show first so the menu's real dimensions can be measured, then position
+    // it above or below the trigger while keeping every edge inside the viewport.
+    menu.style.top = '0px';
+    menu.style.left = '0px';
+    menu.classList.add('show');
     const isSelected = STATE.selectedTrackIds.has(trackId);
     const targetIds = isSelected ? Array.from(STATE.selectedTrackIds) : [trackId];
 
@@ -1377,6 +1423,36 @@ function showTrackMenu(e, trackId) {
             });
         };
     }
+
+    // Measure after track-dependent menu items have been shown/hidden.
+    // visualViewport offsets matter on mobile when the page is zoomed or panned.
+    const viewport = window.visualViewport;
+    const margin = 8;
+    const viewportLeft = viewport?.offsetLeft || 0;
+    const viewportTop = viewport?.offsetTop || 0;
+    const viewportWidth = viewport?.width || document.documentElement.clientWidth || window.innerWidth;
+    const viewportHeight = viewport?.height || document.documentElement.clientHeight || window.innerHeight;
+    menu.style.maxHeight = `${Math.max(80, viewportHeight - margin * 2)}px`;
+    menu.style.overflowY = 'auto';
+    const menuRect = menu.getBoundingClientRect();
+    const visibleLeft = viewportLeft + margin;
+    const visibleRight = viewportLeft + viewportWidth - margin;
+    const visibleTop = viewportTop + margin;
+    const visibleBottom = viewportTop + viewportHeight - margin;
+    const spaceBelow = visibleBottom - triggerRect.bottom;
+    const spaceAbove = triggerRect.top - visibleTop;
+    let top;
+    if (spaceBelow >= menuRect.height || spaceBelow >= spaceAbove) {
+        top = Math.min(triggerRect.bottom + 4, visibleBottom - menuRect.height);
+    } else {
+        top = Math.max(visibleTop, triggerRect.top - menuRect.height - 4);
+    }
+    top = Math.max(visibleTop, Math.min(visibleBottom - menuRect.height, top));
+
+    const preferredLeft = triggerRect.right - menuRect.width;
+    const left = Math.max(visibleLeft, Math.min(visibleRight - menuRect.width, preferredLeft));
+    menu.style.top = `${top}px`;
+    menu.style.left = `${left}px`;
 
     document.getElementById('ctx-menu-duplicate').onclick = (ev) => {
         ev.preventDefault();
@@ -1498,6 +1574,27 @@ function updateKnobVisual(param, ratio, displayValue) {
 function setupSynthModal() {
     const modal = document.getElementById('synth-modal');
     const closeBtn = document.getElementById('modal-close');
+    const channelSelect = document.getElementById('synth-midi-channel');
+    const voiceSettings = document.getElementById('synth-voice-settings');
+    const refreshVoiceVisibility = () => {
+        const track = STATE.tracks.find(item => item.id === editingTrackId);
+        if (!track) return;
+        if (voiceSettings) voiceSettings.style.display = getTrackMidiChannel(track) === 9 ? 'none' : '';
+        if (channelSelect) channelSelect.disabled = track.linkedTo != null;
+    };
+    channelSelect?.addEventListener('change', event => {
+        if (!editingTrackId) return;
+        const track = STATE.tracks.find(item => item.id === editingTrackId);
+        if (!track || track.linkedTo != null) return;
+        const newChannel = Number(event.target.value);
+        if (getTrackMidiChannel(track) === newChannel) return;
+        stopTrackSounds(track.id);
+        STATE.tracks.filter(item => item.linkedTo === track.id).forEach(item => stopTrackSounds(item.id));
+        setTrackMidiChannel(track, newChannel);
+        refreshVoiceVisibility();
+        setupTrackPanel();
+        renderAll();
+    });
     
     document.getElementById('synth-waveform').addEventListener('change', (e) => {
         if (editingTrackId) {
@@ -1658,6 +1755,7 @@ function openSynthModal(trackId) {
     initialSynthSettings = JSON.parse(JSON.stringify(track)); 
     
     document.getElementById('modal-track-name').textContent = `${track.name} Settings`;
+    document.getElementById('synth-midi-channel').value = String(getTrackMidiChannel(track));
     document.getElementById('synth-waveform').value = track.waveform;
     document.getElementById('synth-transpose').value = track.transpose || 0; 
     const swingDivisionSelect = document.getElementById('swing-division');
@@ -1677,6 +1775,10 @@ function openSynthModal(trackId) {
     });
     
     document.getElementById('synth-modal').classList.add('show');
+    const voiceSettings = document.getElementById('synth-voice-settings');
+    if (voiceSettings) voiceSettings.style.display = getTrackMidiChannel(track) === 9 ? 'none' : '';
+    const channelSelect = document.getElementById('synth-midi-channel');
+    if (channelSelect) channelSelect.disabled = track.linkedTo != null;
 }
 
 function setupColorPickerModal() {
@@ -1735,13 +1837,8 @@ function setupMidiLoadModal() {
         const bpmMode = document.getElementById('midi-load-bpm-mode').value;
         if (trackMode === 'overwrite' && isProjectDirty() && !window.confirm('Loading this MIDI will replace the current project tracks. Continue and discard the unsaved changes?')) return;
         
-        let mismatchAction = 'keep';
-        const radioChecked = document.querySelector('input[name="mismatch-action"]:checked');
-        if (radioChecked) {
-            mismatchAction = radioChecked.value;
-        }
-        
-        loadParsedMIDI(pendingMidiData, trackMode === 'append', bpmMode === 'use_midi', mismatchAction);
+        const treatChannel10AsDrum = document.getElementById('midi-ch10-drum')?.checked !== false;
+        loadParsedMIDI(pendingMidiData, trackMode === 'append', bpmMode === 'use_midi', treatChannel10AsDrum);
         
         saveHistory("Load MIDI File");
         

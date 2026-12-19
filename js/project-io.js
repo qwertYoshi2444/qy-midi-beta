@@ -196,8 +196,16 @@ export async function applyProjectData(data) {
     STATE.controllerMode = preferences.controllerMode;
     STATE.snap = preferences.snap;
     STATE.lastDuration = preferences.defaultNoteDuration;
-    STATE.tracks = clone(state.tracks).map(track => ({
+    const legacyMelodicChannels = [0,1,2,3,4,5,6,7,8,10,11,12,13,14,15];
+    const legacyChannelAt = index => {
+        const track = state.tracks[index];
+        if (track.trackType === 'drum') return 9;
+        const melodicIndex = state.tracks.slice(0, index).filter(item => item.trackType !== 'drum').length;
+        return legacyMelodicChannels[melodicIndex % legacyMelodicChannels.length];
+    };
+    STATE.tracks = clone(state.tracks).map((track, index) => ({
         ...track,
+        midiChannel: track.midiChannel !== null && track.midiChannel !== undefined && Number.isInteger(Number(track.midiChannel)) && Number(track.midiChannel) >= 0 && Number(track.midiChannel) <= 15 ? Number(track.midiChannel) : legacyChannelAt(index),
         swing: Math.max(0, Math.min(100, Number(track.swing) || 0)),
         swingDivision: [4, 8, 16, 32, 64].includes(Number(track.swingDivision)) ? Number(track.swingDivision) : 16,
         pitchBendViewRange: (() => { const raw = Number(track.pitchBendViewRange ?? 2); return Math.max(0.0625, Math.min(128, Number.isFinite(raw) && raw > 0 ? raw : 2)); })(),
@@ -209,6 +217,14 @@ export async function applyProjectData(data) {
             interpolation: event.interpolation === 'linear' ? 'linear' : 'step'
         }))
     }));
+    STATE.tracks.forEach(track => {
+        if (track.linkedTo != null) {
+            const parent = STATE.tracks.find(item => item.id === track.linkedTo);
+            if (parent) { track.midiChannel = parent.midiChannel; track.trackType = parent.trackType; }
+        } else {
+            track.trackType = Number(track.midiChannel) === 9 ? 'drum' : 'melodic';
+        }
+    });
     if (!STATE.tracks.some(track => track.id === STATE.activeTrackId)) STATE.activeTrackId = STATE.tracks[0]?.id ?? null;
     STATE.pitchBendViewTrackId = null;
     syncPitchBendViewState();

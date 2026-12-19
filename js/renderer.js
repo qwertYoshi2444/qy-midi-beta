@@ -1,4 +1,5 @@
-import { STATE, syncPitchBendViewState } from './state.js';
+import { STATE, syncPitchBendViewState, getTrackMidiChannel } from './state.js';
+import { DRUM_KIT } from './drum-synth.js';
 import { tickToX, xToTick, pitchToY, isBlackKey, getNoteName, getSelectionBoundingBox, getResizeHandleWidth } from './utils.js';
 import { getActiveNotes } from './audio-engine.js'; 
 import { offscreenCanvas, hasSpectrogramData, ANALYZER_CONFIG } from './audio-analyzer.js';
@@ -455,12 +456,14 @@ function renderKeyboard(activeNotes = []) {
     activeNotes.forEach(note => {
         playingPitches[note.pitch] = note.color;
     });
+    const activeTrack = STATE.tracks.find(track => track.id === STATE.activeTrackId);
+    const drumMode = activeTrack && getTrackMidiChannel(activeTrack) === 9;
 
     for (let pitch = Math.floor(topPitch); pitch >= Math.floor(bottomPitch); pitch--) {
         if (pitch < 0 || pitch > 127) continue;
         const y = pitchToY(pitch);
         
-        ctxKeyboard.fillStyle = isBlackKey(pitch) ? '#1e1e1e' : '#e0e0e0';
+        ctxKeyboard.fillStyle = drumMode ? ((pitch >= 35 && pitch <= 81) ? '#27383d' : '#20282b') : (isBlackKey(pitch) ? '#1e1e1e' : '#e0e0e0');
         ctxKeyboard.fillRect(0, y, w, STATE.zoomY);
 
         if (playingPitches[pitch]) {
@@ -473,8 +476,19 @@ function renderKeyboard(activeNotes = []) {
         ctxKeyboard.strokeStyle = '#000'; 
         ctxKeyboard.strokeRect(0, y, w, STATE.zoomY);
         
-        if (pitch % 12 === 0) {
-            ctxKeyboard.fillStyle = '#333'; 
+        if (drumMode) {
+            const instrument = DRUM_KIT.instruments?.[String(pitch)];
+            ctxKeyboard.fillStyle = instrument ? '#e7f0f2' : '#9aa5a8';
+            ctxKeyboard.font = `${Math.max(8, Math.min(11, STATE.zoomY * 0.43))}px sans-serif`;
+            const label = instrument ? instrument.shortName : String(pitch);
+            if (STATE.zoomY >= 10) {
+                ctxKeyboard.save();
+                ctxKeyboard.textAlign = 'right';
+                ctxKeyboard.fillText(label, w - 5, y + Math.max(9, STATE.zoomY * 0.68), Math.max(0, w - 10));
+                ctxKeyboard.restore();
+            }
+        } else if (pitch % 12 === 0) {
+            ctxKeyboard.fillStyle = '#333';
             ctxKeyboard.font = '10px sans-serif';
             ctxKeyboard.fillText(getNoteName(pitch), w - 25, y + STATE.zoomY - 5);
         }
@@ -543,4 +557,9 @@ function renderTimeline() {
         ctxTimeline.lineTo(phX, h);
         ctxTimeline.stroke();
     }
+}
+if (typeof window !== 'undefined') {
+    window.addEventListener('qym:drum-kit-loaded', () => {
+        if (canvasKeyboard) renderKeyboard(getActiveNotes());
+    });
 }
