@@ -50,11 +50,15 @@ Choose **Quantize...** from an independent track's context menu. Select 1/64, 1/
 
 ### Track selection
 
-Select a track to make it active. Multi-select allows operations on several tracks. Track order is significant: melodic MIDI channels are assigned from the current visible order, skipping the reserved percussion channel.
+Select a track to make it active. Multi-select allows operations on several tracks. Each independent track stores its MIDI channel explicitly. Reordering tracks does not change channel assignments. New independent tracks receive the first unused melodic channel (CH1–CH9, then CH11–CH16); when all are occupied, the assignment wraps to CH1. Linked tracks inherit their parent track’s channel.
 
 ### Track settings
 
-Track controls include name, color, volume, mute/solo state, transpose, waveform, ADSR parameters and a per-track Swing setting. Linked tracks share their source note data.
+Track controls include name, color, volume, mute/solo state, MIDI channel, transpose, waveform, ADSR parameters and a per-track Swing setting. MIDI channel selection is in Track Settings. CH10 switches the track to the GM percussion synthesizer and hides melodic voice controls while retaining their saved values. Changing back to a melodic channel restores those settings. Linked tracks share their source note data.
+
+### Drum tracks
+
+Assign CH10 in Track Settings to use the built-in GM1 percussion synthesizer. Drum notes are one-shot sounds: their playback length is determined by the instrument rather than the MIDI note duration, and releasing a performance key does not cut the sound off. The keyboard displays the GM percussion names for notes 35–81. Notes outside that range remain editable and are preserved in QYM and MIDI files, but they do not produce drum sounds. When loading a MIDI file, the CH10 option determines whether channel 10 is treated as percussion or reassigned to a melodic channel.
 
 ### Swing
 
@@ -62,7 +66,7 @@ Swing is adjusted independently for each track from 0% to 100%. Choose the note 
 
 ### Channel assignment
 
-> CH10 is reserved for percussion. Melodic tracks use CH1–CH9 and CH11–CH16 in order. When there are more than 15 melodic tracks, channels are reused.
+> CH10 is the percussion channel. All 16 channels can be selected manually, including CH10. Tracks may share a channel; channel-wide Pan and Pitch Bend data is shared by tracks on that channel. Linked tracks always inherit their parent channel.
 
 ## MIDI Generation Tools
 
@@ -129,11 +133,11 @@ Use the header control to collapse or reopen the lane. Drag the divider above it
 
 ### Import
 
-Use File → Load MIDI to open a Standard MIDI File. Depending on the import options, tracks can replace the current arrangement or be appended. Tempo can be taken from the MIDI file or retained from the current project. Imported tracks start with Swing set to 0%.
+Use File → Load MIDI to open a Standard MIDI File. Depending on the import options, tracks can replace the current arrangement or be appended. Tempo can be taken from the MIDI file or retained from the current project. Imported tracks start with Swing set to 0%. MIDI CH10 can be imported as a drum track or reassigned to a melodic channel. MIDI import always creates independent tracks; linked-track relationships are not reconstructed from MIDI metadata.
 
 ### Export
 
-Use the File menu to export a standard MIDI file. The export preserves note Velocity and supported channel automation such as Pan and Pitch Bend. Per-track Swing is applied to exported note timing. Editor-only instrument parameters and linked-track relationships require the native project format.
+Use the File menu to export a standard MIDI file. The export preserves note Velocity and supported channel automation such as Pan and Pitch Bend. Per-track Swing is applied to exported note timing. Editor-only instrument parameters and linked-track relationships require the native QYM project format. QYM preserves and restores linked-track relationships; standard MIDI does not.
 
 > MIDI 1.0 Pan and Pitch Bend are channel-wide. Tracks sharing one MIDI channel therefore share these controller streams.
 
@@ -162,7 +166,7 @@ Use the File menu to export a standard MIDI file. The export preserves note Velo
 
 ### Keyboard performance
 
-The QWERTY performance keyboard plays notes even when recording is off. Hold a mapped key to sustain its note and release it to stop the note. Multiple keys can be held to play chords. Press REC to record the performance to the active independent track. Recording starts playback when stopped; press REC again to finish recording and stop playback. The normal transport controls are unavailable while recording. The **Metronome** toolbar button toggles the playback click. Its level is adjusted in Settings → Playback → Metronome Volume and is independent of Master Volume. Recording Count-in remains an independent option in Settings → Playback; it plays a four-beat count-in before recording when the transport is stopped. The count-in is not recorded and does not depend on the playback Metronome toggle. Notes are recorded at the performed timing and are not automatically quantized.
+The QWERTY performance keyboard plays notes even when recording is off. Hold a mapped key to sustain a melodic note and release it to stop the note. On CH10, percussion notes are one-shot sounds and continue after key release. Multiple keys can be held to play chords. Press REC to record the performance to the active independent track. Recording starts playback when stopped; press REC again to finish recording and stop playback. The normal transport controls are unavailable while recording. The **Metronome** toolbar button toggles the playback click. Its level is adjusted in Settings → Playback → Metronome Volume and is independent of Master Volume. Recording Count-in remains an independent option in Settings → Playback; it plays a four-beat count-in before recording when the transport is stopped. The count-in is not recorded and does not depend on the playback Metronome toggle. Notes are recorded at the performed timing and are not automatically quantized.
 
 | Physical key row | White keys | Black keys |
 | --- | --- | --- |
